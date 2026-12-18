@@ -42,14 +42,23 @@ export function reconcileEdit(base, draft, latest) {
 }
 
 // Only apply acknowledged writes. The subsequent GET can fail independently.
-export function applyLibraryChange(portfolio, {saved = [], restored, index, trashed, purged}) {
+export function applyLibraryChange(portfolio, {saved = [], restored, index, trashed, purged, first, series, profile}) {
   const updates = new Map(saved.map(work => [work.id,work]));
-  const works = portfolio.works.filter(w => w.id !== trashed?.id && w.id !== restored?.id)
+  const works = portfolio.works.filter(w => w.id !== trashed?.id && w.id !== restored?.id && w.id !== first?.id)
     .map(w => updates.get(w.id) || w);
   if (restored) works.splice(Math.min(index ?? 0,works.length),0,restored);
-  const trash = (portfolio.trash || []).filter(w => w.id !== restored?.id && w.id !== purged && w.id !== trashed?.id);
+  if (first) works.unshift(first);
+  const trash = (portfolio.trash || []).filter(w => w.id !== restored?.id && w.id !== purged && w.id !== trashed?.id && w.id !== first?.id);
   if (trashed) trash.unshift(trashed);
-  return {...portfolio, works, trash};
+  const next={...portfolio,works,trash};
+  if(series){
+    next.series=[...(portfolio.series||[])];
+    const position=next.series.findIndex(s=>s.id===series.id);
+    if(position<0)next.series.push(series);
+    else next.series[position]=series;
+  }
+  if(profile)next.settings={...portfolio.settings,...profile};
+  return next;
 }
 
 export function emptyDraft(draft) {

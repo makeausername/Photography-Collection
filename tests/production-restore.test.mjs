@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
 import { initializeDeployment } from '../scripts/deploy-state.mjs';
 import { restoreBackup } from '../scripts/restore-backup.mjs';
+import { openPortfolio } from '../lib/database.mjs';
 
 const source=path.resolve(import.meta.dirname,'..');
 const read=async file=>JSON.parse(await readFile(file,'utf8'));
@@ -27,6 +28,13 @@ test('生产模式从空库初始化、替换图片、备份、重启，再从�
   }
   t.after(async()=>{await stop();await rm(directory,{recursive:true,force:true});});
   initializeDeployment({directory,domain:'photos.example.com',instanceId:randomBytes(16).toString('hex'),source});
+  // A task retired by the scheduled trash cleanup must also stay retired
+  // after the portable backup has been restored into an empty directory.
+  const expiredId=randomUUID(),repository=openPortfolio(data);
+  try{
+    repository.save({...repository.load(),trash:[{id:randomUUID(),uploadId:expiredId,kind:'photo',
+      status:'published',deletedAt:new Date(Date.now()-31*86400000).toISOString()}]});
+  }finally{repository.close();}
   const {password}=await read(path.join(directory,'credentials.json'));
   async function start(folder,initial=''){
     const probe=createServer().listen(0,'127.0.0.1');
@@ -77,6 +85,11 @@ test('生产模式从空库初始化、替换图片、备份、重启，再从�
   async function verify(){
     const portfolio=await (await call('/api/admin/portfolio')).json();
     assert.deepEqual(portfolio.works,[updated]);
+    assert.deepEqual(portfolio.trash,[]);
+    const retry=await picture('purple');
+    for(const [key,value] of Object.entries({title:'过期任务',kind:'photo',category:'风景',uploadId:expiredId,status:'published'}))retry.set(key,value);
+    const rejected=await (await call('/api/works',retry,410)).json();
+    assert.equal(rejected.code,'UPLOAD_DELETED');
     assert.deepEqual(await image(),bytes);
     assert.equal((await (await call('/api/portfolio')).json()).works.length,0);
   }

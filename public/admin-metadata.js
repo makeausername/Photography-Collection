@@ -93,7 +93,7 @@ export function prepareUpload(item,common,readDate) {
 }
 
 export function uploadTargets(queue,retry=false) {
-  return queue.filter(item=>retry ? item.state==='error'&&!item.duplicate : item.state==='pending');
+  return queue.filter(item=>!item.retired && (retry ? item.state==='error'&&!item.duplicate : item.state==='pending'));
 }
 
 export function pauseUploads(items) {

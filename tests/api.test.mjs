@@ -608,6 +608,75 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
       assert.equal((await r.json()).duplicate.id,matches[0].id);
     }
   });
+  await t.test('回收、恢复及彻底删除后重放同一上传任务不会复活照片或重复公开',async()=>{
+    for(const status of ['published','draft']){
+      const id=randomUUID(),source=await sample(status==='draft'?'#198822':'#982123');
+      const send=(key=id)=>{
+        const f=draftForm(source);f.set('uploadId',key);f.set('status',status);f.set('allowDuplicate','true');
+        return rawRequest('/api/works','POST',f);
+      };
+      await send(); // The first response never reached the queue.
+      const work=(await snapshot()).works.find(w=>w.uploadId===id);
+      const route='/api/works/'+work.id,bin='/api/admin/trash/'+work.id;
+      await request(route,'DELETE');
+      const files=await readdir(path.join(dir,'uploads'));
+      for(const response of await Promise.all([send(),send()])){
+        assert.equal(response.status,409);assert.equal((await response.json()).code,'UPLOAD_TRASHED');
+      }
+      assert.deepEqual(await readdir(path.join(dir,'uploads')),files);
+      assert.equal((await snapshot()).works.some(w=>w.uploadId===id),false);
+      assert.equal((await snapshot()).trash.filter(w=>w.uploadId===id).length,1);
+      assert.equal((await request(bin+'/restore','POST',{})).status,200);
+      const replay=await send();assert.equal(replay.status,200);assert.equal((await replay.json()).id,work.id);
+      await request(route,'DELETE');await request(bin,'DELETE',{confirm:true});
+      await stop();await start();
+      const login=await rawRequest('/api/login','POST',{password},false);cookie=login.headers.get('set-cookie').split(';')[0];
+      const retired=await send();assert.equal(retired.status,410);assert.equal((await retired.json()).code,'UPLOAD_DELETED');
+      const view=await snapshot();
+      assert.equal(view.works.some(w=>w.uploadId===id),false);
+      assert.equal(view.retiredUploadIds,undefined);
+      const fresh=await send(randomUUID());assert.equal(fresh.status,201);
+      const newWork=await fresh.json();assert.notEqual(newWork.id,work.id);
+      await request('/api/works/'+newWork.id,'DELETE');
+    }
+  });
+  await t.test('隐藏、批量下架、移除封面及移出系列后，设置和系列仍可保存',async()=>{
+    const group=await rawRequest('/api/series','POST',{title:'封面验收'}).then(r=>r.json());
+    const route='/api/series/'+group.id;
+    for(const [mode,color] of [['single','#d813af'],['batch','#88a7fa'],['trash','#4ed133'],['move','#4b3588']]){
+      const data=draftForm(await sample(color));data.set('status','published');data.set('seriesId',group.id);
+      const w=await rawRequest('/api/works','POST',data).then(r=>r.json());
+      const settings={...(await snapshot()).settings,coverWorkId:w.id,shareCoverWorkId:w.id};
+      assert.equal((await request('/api/settings','PUT',settings)).status,200);
+      const series=await request(route,'PUT',{title:group.title,coverWorkId:w.id}).then(r=>r.json());
+      const before=await snapshot();
+      if(mode==='trash')await request('/api/works/'+w.id,'DELETE');
+      else if(mode==='batch')await request('/api/works/batch','PATCH',{ids:[w.id],changes:{status:'draft'}});
+      else await request('/api/works/'+w.id,'PUT',mode==='move'?{seriesId:''}:{status:'draft'});
+      const after=await snapshot(),latest=after.series.find(s=>s.id===group.id);
+      assert.equal(latest.coverWorkId,'');
+      assert.equal((await rawRequest(route,'PUT',series)).status,409);
+      assert.equal((await rawRequest(route,'PUT',{...latest,description:mode})).status,200);
+      for(const key of ['coverWorkId','shareCoverWorkId'])assert.equal(after.settings[key],mode==='move'?w.id:'');
+      if(mode!=='move'){
+        const stale=await rawRequest('/api/settings','PUT',{...settings,editVersion:before.versions.settings});
+        assert.equal(stale.status,409);assert.equal((await stale.json()).latest.shareCoverWorkId,'');
+        assert.equal((await request('/api/settings','PUT',{...after.settings,coverWorkId:w.id})).status,400);
+      }
+      const {coverWorkId,shareCoverWorkId,...rest}=after.settings;
+      assert.equal((await request('/api/settings','PUT',{...rest,subtitle:mode})).status,200);
+      if(mode!=='trash')await request('/api/works/'+w.id,'DELETE');
+    }
+  });
+  await t.test('置顶和个人照片回执足以在刷新失败时更新后台',async()=>{
+    const view=await snapshot(),last=view.works.at(-1);
+    const result=await request('/api/works/'+last.id+'/first','POST',{}).then(r=>r.json());
+    assert.deepEqual(result.first,(await snapshot()).works[0]);assert.equal(result.first.id,last.id);
+    const f=new FormData();f.set('photo',new Blob([await sample('#a667a2')],{type:'image/jpeg'}),'test.jpg');
+    const saved=await request('/api/profile-photo','POST',f).then(r=>r.json());
+    assert.equal(saved.profile.profilePhoto,true);
+    assert.equal(saved.profile.profilePhotoKey,(await snapshot()).settings.profilePhotoKey);
+  });
   await t.test('自动备份鉴权、计划保存和归档恢复', async () => {
     assert.equal((await request('/api/admin/backups','GET',undefined,false)).status,401);
     assert.equal((await request('/api/admin/backups/run','POST',{},false)).status,401);

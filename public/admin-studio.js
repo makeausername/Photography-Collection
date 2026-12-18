@@ -236,8 +236,7 @@ export function mountStudio(value){
       }
       const saved=await context.api('/api/series'+(seriesId?'/'+seriesId:''),context.json(seriesId?'PUT':'POST',body));
       dirty=false;seriesId=saved.id;seriesBase=saved;seriesConflicts=[];orderDirty=false;
-      try{await context.refresh();notice.textContent='已保存。';}
-      catch{notice.textContent='系列已保存，列表刷新失败，请稍后刷新。';}
+      notice.textContent=await context.syncCommitted({series:saved})?'已保存。':'系列已保存，完整图库暂未同步。请点击“刷新图库”。';
     }catch(error){
       notice.textContent=error.message;
       if(error.code==='EDIT_CONFLICT'&&seriesId){
@@ -263,8 +262,9 @@ export function mountStudio(value){
     const form=event.target,body=new FormData(form);
     busy=true;
     try{
-      await withLockedControls(form,()=>context.api('/api/profile-photo',{method:'POST',body}));
-      $('#profile-message').textContent='照片已更新。';form.reset();await context.refresh();
+      const saved=await withLockedControls(form,()=>context.api('/api/profile-photo',{method:'POST',body}));
+      form.reset();
+      $('#profile-message').textContent=await context.syncCommitted({profile:saved.profile})?'照片已更新。':'照片已更新，完整图库暂未同步。请点击“刷新图库”。';
     }catch(error){$('#profile-message').textContent=error.message;}
     finally{busy=false;}
   };

@@ -95,19 +95,21 @@ function renderDashboard() {
   $('#admin-studio-name').textContent = portfolio.settings.name; document.title = '作品管理 · ' + portfolio.settings.name; $('#login-screen').hidden = true; $('#dashboard').hidden = false;
   const keepSettings = settingsDirty || settingsSaving;
   const coverValue = keepSettings ? $('#cover-work').value : portfolio.settings.coverWorkId || '';
-  $('#cover-work').replaceChildren(option('', '自动使用排序最前的已发布照片'), ...portfolio.works.filter(w => w.kind === 'photo' && (statusOf(w)==='published' || w.id===coverValue)).map(w => option(w.id, [w.title, w.location, statusOf(w) === 'draft' ? '未发布' : ''].filter(Boolean).join(' / '))));
+  $('#cover-work').replaceChildren(option('', '自动使用排序最前的已发布照片'), ...portfolio.works.filter(w => w.kind === 'photo' && statusOf(w)==='published').map(w => option(w.id, [w.title, w.location].filter(Boolean).join(' / '))));
   $('#cover-work').value = coverValue;
   const shareValue=keepSettings?$('#share-cover-work').value:portfolio.settings.shareCoverWorkId || '';
   $('#share-cover-work').replaceChildren(option('','跟随首页封面'),...portfolio.works.filter(w=>statusOf(w)==='published').map(w=>option(w.id,w.title)));$('#share-cover-work').value=shareValue;
   if (!keepSettings) {
     $('#settings-form').reset();
     for (const [key, value] of Object.entries(portfolio.settings)) if ($('#settings-form').elements[key]) $('#settings-form').elements[key].value = value;
-    settingsBase=readSettings();
-    settingsVersion=portfolio.versions.settings;
   }
   setLibrary(portfolio);
   bindPicker($('#cover-work'),'选择备用封面');
   bindPicker($('#share-cover-work'),'选择网站分享封面');
+  if(!keepSettings){
+    settingsBase=readSettings();
+    settingsVersion=portfolio.versions.settings;
+  }
   fillFacets($('#filter-fields'),portfolio.works,portfolio.series);
   categories('#work-category', '请选择题材'); categories('#upload-category', '请选择题材'); categories('#batch-category', '请选择题材');
   for (const id of selectedIds) if (!portfolio.works.some(w => w.id === id)) selectedIds.delete(id);
@@ -244,7 +246,11 @@ function showDetails(work,uses,group) {
   }
   action(actions,'移至作品库最前',async()=>{
     if(!confirm('移至作品库最前？这会更改作品库顺序，并影响前台默认排序。')) return;
-    details.close();await api('/api/works/'+work.id+'/first',json('POST',{}));await dashboard();toast('作品库顺序已更新');
+    details.close();
+    const {first}=await api('/api/works/'+work.id+'/first',json('POST',{}));
+    if(!sort.value)pageNumber=1;
+    const synced=await syncCommitted({first});
+    toast(synced?'作品库顺序已更新':'已移至作品库最前，完整图库暂未同步。请点击“刷新图库”。');
   },'secondary');
   action(actions,'移入回收站',()=>{
     details.close();deletingWork=work;$('#delete-description').textContent=work.title;
@@ -506,6 +512,8 @@ function applySettings(merged){
     if(input.value!==value)input.value=value;
   }
   settingsDirty=merged.dirty;
+  bindPicker($('#cover-work'),'选择备用封面');
+  bindPicker($('#share-cover-work'),'选择网站分享封面');
   mountPreview(portfolio);
 }
 function settingsStatus(){
@@ -656,8 +664,8 @@ function renderQueue(){
       if(item.state==='done')kind.value=values.kind;
       meta.textContent=m?[m.width&&m.height?m.width+' × '+m.height:'',m.panorama?'疑似 2:1 全景，请确认类型':'',m.date?'EXIF '+m.date:'',m.equipment].filter(Boolean).join(' · ') || '无可用拍摄信息':'读取拍摄信息…';
     };
-    for(const control of [title,kind,date,reset])control.disabled=uploading||item.state==='done';
-    reset.hidden=item.state==='done';
+    for(const control of [title,kind,date,reset])control.disabled=uploading||item.state==='done'||!!item.retired;
+    reset.hidden=item.state==='done'||!!item.retired;
     options.append(kind,date,reset);
     content.append(title,meta,options,progress,status);
     const saved=item.state==='done'?item.fields:item.original;
@@ -673,7 +681,7 @@ function renderQueue(){
     if(item.state!=='done'&&!uploading){
       const remove=action(controls,'移除',()=>{queue=queue.filter(i=>i!==item);URL.revokeObjectURL(item.url);message($('#upload-message'),'');renderQueue();},'quiet');
       remove.setAttribute('aria-label','移除 '+item.file.name);
-      if(item.state==='error'){
+      if(item.state==='error'&&!item.retired){
         const duplicate=!!item.duplicate;
         action(controls,duplicate?'仍要另存一份':'重试',()=>runUploads([item],duplicate),'secondary');
       }
@@ -695,7 +703,10 @@ function uploadOne(item,allowDuplicate){
   return new Promise((resolve,reject)=>{
     const body=new FormData();
     body.set('photo',item.file);body.set('title',item.title);body.set('uploadId',item.id);
-    if(allowDuplicate)body.set('allowDuplicate','true');
+    if(allowDuplicate){
+      body.set('allowDuplicate','true');
+      if(item.duplicate?.id)body.set('duplicateId',item.duplicate.id);
+    }
     for(const [key,value]of Object.entries(item.fields))body.set(key,value);
     const xhr=new XMLHttpRequest();
     xhr.open('POST','/api/works');xhr.timeout=20*60*1000;
@@ -709,6 +720,7 @@ function uploadOne(item,allowDuplicate){
       let result;
       try{result=JSON.parse(xhr.responseText);}catch{reject(Error('服务器返回异常，请重试'));return;}
       if(xhr.status>=200&&xhr.status<300){resolve(result);return;}
+      item.retired=['UPLOAD_TRASHED','UPLOAD_DELETED'].includes(result?.code);
       item.duplicate=result?.duplicate;
       const error=Error(result?.error||'上传失败，请重试');
       error.status=xhr.status;
@@ -721,7 +733,7 @@ function uploadOne(item,allowDuplicate){
   });
 }
 async function runUploads(items,allowDuplicate=false){
-  if(uploading||refreshingGallery||!items.length||items.some(item=>!item.meta))return;
+  if(uploading||refreshingGallery||!items.length||items.some(item=>!item.meta||item.retired))return;
   const retry=items[0].state!=='pending';
   if(!retry){
     for(const field of $('#upload-options').elements)if(!field.reportValidity())return;
@@ -754,7 +766,7 @@ async function runUploads(items,allowDuplicate=false){
     }
     renderQueue();
     for(const item of items){
-      item.state='uploading';item.duplicate=null;updateItem(item);
+      item.state='uploading';updateItem(item);
       try{
         const saved=await uploadOne(item,allowDuplicate&&items.length===1);
         completeUpload(item,saved);
@@ -795,7 +807,8 @@ async function runUploads(items,allowDuplicate=false){
     const info=['已完成 '+done+' / '+queue.length+' 幅'];
     if(pending)info.push('还有 '+pending+' 幅等待上传');
     if(paused)info.push(paused+' 幅已暂停，已保留原设置');
-    if(failed)info.push('失败项保留原设置，重复图片需逐张确认');
+    if(queue.some(item=>item.retired))info.push('已删除作品的原上传任务已停止，可移除该任务');
+    if(failed&&queue.some(item=>item.state==='error'&&!item.retired))info.push('失败项保留原设置，重复图片需逐张确认');
     if(!failed&&!pending&&!paused)info.push('可关闭窗口继续整理');
     message(notice,info.join('，')+'。',done===queue.length);
   }

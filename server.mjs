@@ -178,8 +178,21 @@ const editVersion = record => createHash('sha256').update(JSON.stringify(record)
 const editable = record => ({...record, editVersion:editVersion(record)});
 // Version the data shown in each independent editor, including automatic
 // selections. Unrelated writes and backup history must not expire a draft.
-function siteFields(){
-  const {featuredPhotos,featuredPanoramas,heroSlides,heroAutoplay,heroInterval,profilePhoto,profilePhotoKey,...fields}=protectionSettings(db.settings);
+// The version and the form must describe the same effective choices. A
+// hidden or removed cover is no longer selectable, even in a legacy database.
+function adminSettings(){
+  const settings=protectionSettings(db.settings);
+  const usable=(id,photoOnly)=>id&&db.works.some(w=>w.id===id&&published(w)&&(!photoOnly||w.kind==='photo'));
+  if(!usable(settings.coverWorkId,true))settings.coverWorkId='';
+  if(!usable(settings.shareCoverWorkId,false))settings.shareCoverWorkId='';
+  return settings;
+}
+function adminSeries(series){
+  if(!series.coverWorkId||db.works.some(w=>w.id===series.coverWorkId&&w.seriesId===series.id&&published(w)))return series;
+  return {...series,coverWorkId:''};
+}
+function siteFields(settings=adminSettings()){
+  const {featuredPhotos,featuredPanoramas,heroSlides,heroAutoplay,heroInterval,profilePhoto,profilePhotoKey,...fields}=settings;
   return fields;
 }
 function featuredSelection(){
@@ -211,7 +224,7 @@ app.post('/api/series', admin, (req, res) => {
 app.put('/api/series/:id', admin, (req, res) => {
   const current = (db.series || []).find(item => item.id === req.params.id);
   if (!current) return res.sendStatus(404);
-  if (!checkEdit(res,current,req.body?.editVersion)) return;
+  if (!checkEdit(res,adminSeries(current),req.body?.editVersion)) return;
   const title = text(req.body.title, 80), status = req.body.status || current.status;
   if (!title || !['draft', 'published'].includes(status)) return res.status(400).json({error:'请填写系列名称并选择发布状态'});
   const coverWorkId = text(req.body.coverWorkId, 80);
@@ -221,11 +234,15 @@ app.put('/api/series/:id', admin, (req, res) => {
   const updated = {...current, title, location:text(req.body.location,100), period:text(req.body.period,80), description:text(req.body.description,1500), status, coverWorkId,...(workOrder?{workOrder}:{})};
   save({...db,series:db.series.map(item=>item.id===current.id?updated:item)}); res.json(editable(updated));
 });
-app.get('/api/admin/portfolio', admin, (req, res) => res.json({
-  ...db, works:db.works.map(editable), series:(db.series||[]).map(editable), trash:(db.trash||[]).map(editable),
-  settings: protectionSettings(db.settings), heroSlides:heroSelection().slides,
-  versions:{settings:editVersion(siteFields()),featured:editVersion(featuredSelection()),hero:editVersion(heroSelection())}
-}));
+app.get('/api/admin/portfolio', admin, (req, res) => {
+  const {retiredUploadIds,...view}=db;
+  const settings=adminSettings(),hero=heroSelection();
+  res.json({
+    ...view, works:db.works.map(editable), series:(db.series||[]).map(item=>editable(adminSeries(item))), trash:(db.trash||[]).map(editable),
+    settings, heroSlides:hero.slides,
+    versions:{settings:editVersion(siteFields(settings)),featured:editVersion(featuredSelection()),hero:editVersion(hero)}
+  });
+});
 app.get('/api/session', (req, res) => res.json({ authenticated: isAdmin(req), setupRequired: !auth, canSetup: !auth && local(req) }));
 app.post('/api/setup', (req, res) => {
   if (auth) return res.status(409).json({ error: '管理员密码已经设置' });
@@ -295,7 +312,7 @@ app.post('/api/profile-photo', admin, upload.single('photo'), async (req, res, n
     await storage.put(key,buffer);
     save({...db, settings:{...db.settings,profilePhoto:true,profilePhotoKey:key}});
     if(previous!==key)await storage.remove(previous).catch(()=>{});
-    res.json({ok:true});
+    res.json({ok:true,profile:{profilePhoto:true,profilePhotoKey:key}});
   } catch (error) { next(error); }
 });
 app.get('/profile.webp', async (req,res) => {
@@ -307,15 +324,21 @@ app.get('/profile.webp', async (req,res) => {
 app.post('/api/works', admin, upload.single('photo'), async (req, res, next) => {
   let image, preview, uploadId, releaseImage;
   try {
-    const fields = workFields(req.body);
-    const status = workStatus(req.body.status);
     if (req.body.uploadId) {
       if (!/^[a-f0-9-]{36}$/.test(req.body.uploadId)) return res.status(400).json({ error: '上传标识无效，请重新选择文件' });
+      if(db.trash?.some(w=>w.uploadId===req.body.uploadId))return res.status(409).json({
+        code:'UPLOAD_TRASHED',error:'原上传已移入回收站，未重新上传。需要恢复时请前往回收站。'
+      });
+      if(db.retiredUploadIds?.includes(req.body.uploadId))return res.status(410).json({
+        code:'UPLOAD_DELETED',error:'原上传已彻底删除，旧任务已停止。如需重新上传，请重新选择文件。'
+      });
       const existing = db.works.find(work => work.uploadId === req.body.uploadId);
       if (existing) return res.json(editable(existing));
       if (pendingUploads.has(req.body.uploadId)) return res.status(409).json({ error: '这张照片仍在处理，请稍后重试' });
       uploadId = req.body.uploadId; pendingUploads.add(uploadId);
     }
+    const fields = workFields(req.body);
+    const status = workStatus(req.body.status);
     if (!req.file) return res.status(400).json({ error: '请选择照片' });
     const kind = req.body.kind === 'panorama' ? 'panorama' : 'photo';
     const sourceHash = createHash('sha256').update(req.file.buffer).digest('hex');
@@ -371,7 +394,8 @@ app.put('/api/works/:id', admin, (req, res) => {
 app.post('/api/works/:id/first', admin, (req, res) => {
   const index = db.works.findIndex(x => x.id === req.params.id);
   if (index < 0) return res.status(404).json({ error: '作品不存在' });
-  save({ ...db, works: [db.works[index], ...db.works.filter((_, i) => i !== index)] }); res.json({ ok: true });
+  if(index!==0)save({ ...db, works: [db.works[index], ...db.works.filter((_, i) => i !== index)] });
+  res.json({ok:true,first:editable(db.works[0])});
 });
 app.delete('/api/works/:id', admin, (req, res) => {
   const current=db.works.find(w=>w.id===req.params.id);
@@ -401,7 +425,11 @@ async function removeUnusedFiles(urls) {
 }
 async function purgeWork(id) {
   const work=(db.trash || []).find(item=>item.id===id);if(!work)throw Error('回收站中没有这幅作品');
-  save({...db,trash:db.trash.filter(item=>item.id!==id)});
+  // Retire the task in the same transaction as manual or scheduled purge.
+  // Only the opaque upload ID survives, never the file or its metadata.
+  const next={...db,trash:db.trash.filter(item=>item.id!==id)};
+  if(work.uploadId)next.retiredUploadIds=[...new Set([...(db.retiredUploadIds||[]),work.uploadId])];
+  save(next);
   return removeUnusedFiles([work.image,work.preview]);
 }
 app.delete('/api/admin/trash/:id',admin,async(req,res)=>{
@@ -445,9 +473,9 @@ app.put('/api/settings', admin, (req, res) => {
   if (!text(body.name, 40)) return res.status(400).json({ error: '请填写网站名称' });
   const email = text(body.email, 150);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: '邮箱格式不正确' });
-  const coverWorkId = body.coverWorkId === undefined ? (db.settings.coverWorkId || '') : text(body.coverWorkId, 80);
-  if (coverWorkId && !db.works.some(work => work.id === coverWorkId && work.kind === 'photo')) return res.status(400).json({ error: '请选择现有的普通照片作为首页封面' });
-  const shareCoverWorkId=body.shareCoverWorkId===undefined?(db.settings.shareCoverWorkId || ''):text(body.shareCoverWorkId,80);
+  const coverWorkId = body.coverWorkId === undefined ? fields.coverWorkId : text(body.coverWorkId, 80);
+  if (coverWorkId && !db.works.some(work => work.id === coverWorkId && work.kind === 'photo' && published(work))) return res.status(400).json({ error: '请选择已发布的普通照片作为首页封面' });
+  const shareCoverWorkId=body.shareCoverWorkId===undefined?fields.shareCoverWorkId:text(body.shareCoverWorkId,80);
   if(shareCoverWorkId&&!db.works.some(work=>work.id===shareCoverWorkId&&published(work)))return res.status(400).json({error:'分享封面请选择已发布作品'});
   const footer = Object.fromEntries([['homeIntro', 180], ['xiaohongshuUrl', 500], ['vcgUrl', 500], ['tuchongUrl', 500], ['icpNumber', 60], ['policeNumber', 60]].map(([key, max]) => [key, text(body[key] ?? db.settings[key], max)]));
   for (const key of ['vcgUrl','tuchongUrl']) if (footer[key] && !validSocialURL(footer[key])) return res.status(400).json({error:'请填写有效的 HTTPS 图库主页链接'});

@@ -66,6 +66,8 @@ export function setLibrary(data) { portfolio = data; }
 // The existing forms keep their own validation, autosave and submit handlers.
 export function bindPicker(select, title) {
   select.hidden = true;
+  // An unmatched value looks empty but is omitted entirely by FormData.
+  if(select.selectedIndex<0 && select.options[0]?.value==='')select.selectedIndex=0;
   let trigger = select.nextElementSibling;
   if (!trigger?.classList.contains('photo-field')) {
     trigger = el('button', '', 'photo-field');
@@ -87,7 +89,7 @@ export function bindPicker(select, title) {
   trigger.onclick = () => {
     const ids = new Set([...select.options].map(o=>o.value));
     openPicker(title, portfolio.works.filter(w=>ids.has(w.id) && w.status!=='draft'),select.value,select.options[0]?.textContent,id=>{
-      if (select.value === id) return;
+      if (select.selectedIndex>=0 && select.value === id) return;
       select.value = id;
       select.dispatchEvent(new Event('input',{bubbles:true}));
       select.dispatchEvent(new Event('change',{bubbles:true}));

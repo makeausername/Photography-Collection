@@ -4,6 +4,23 @@ import { emptyDraft, flushDraft, reconcileSettings, withLockedControls, linkable
 import { parseSeriesOrder } from '../lib/work-lifecycle.mjs';
 import { publicSeries } from '../lib/library.mjs';
 import { mergeConfig } from '../public/admin-drafts.js';
+import { uploadTargets } from '../public/admin-metadata.js';
+
+test('已删除任务不进入自动重试，普通网络失败仍可继续',()=>{
+  const retry={state:'error'};
+  assert.deepEqual(uploadTargets([retry,{state:'error',retired:true},{state:'error',duplicate:{id:'x'}}],true),[retry]);
+});
+test('置顶、系列和个人照片断网回执支持重复应用，不重复插入、不覆盖其他设置',()=>{
+  const a={id:'a'},b={id:'b'},first={...b,title:'最新资料'};
+  const view={works:[a,b],series:[{id:'s'}],settings:{name:'保留'}};
+  const change={first,series:{id:'t',title:'新系列'},profile:{profilePhoto:true,profilePhotoKey:'profile.webp'}};
+  const once=applyLibraryChange(view,change),twice=applyLibraryChange(once,change);
+  assert.deepEqual(twice,once);assert.deepEqual(once.works,[first,a]);
+  assert.deepEqual(once.series,[{id:'s'},change.series]);
+  assert.deepEqual(once.settings,{...view.settings,...change.profile});
+  assert.deepEqual(applyLibraryChange(once,{series:{id:'s',title:'改名'}}).series,[{id:'s',title:'改名'},change.series]);
+  assert.deepEqual(view.works,[a,b]);
+});
 
 test('配置冲突后保留独立修改，双改顺序取最新，旧窗口不能关闭备份',()=>{
   const plan=mergeConfig({enabled:false,hour:3},{enabled:false,hour:5},{enabled:true,hour:3});
