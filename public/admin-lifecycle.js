@@ -1,7 +1,10 @@
+import {renderBackupHealth,formatBytes} from './admin-monitor.js';
+import {withLockedControls,mergeConfig,conflictNotice} from './admin-drafts.js';
 const $=selector=>document.querySelector(selector);
 const node=(tag,text,cls)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(cls)item.className=cls;return item;};
 let context,initialized=false,backupDirty=false,busy=false,replacing=false,replacementId='',previewURL='',poll;
-export const lifecycleDirty=()=>backupDirty || busy || replacing || !!$('#replace-image-form')?.elements.photo.files.length;
+let planSaving=false,backupRequest=0,planVersion,planBase;
+export const lifecycleDirty=()=>backupDirty || planSaving || busy || replacing || !!$('#replace-image-form')?.elements.photo.files.length;
 export const replacementBusy=()=>replacing;
 export const replacementDirty=()=>!!$('#replace-image-form')?.elements.photo.files.length;
 export function beginReplacement(id){
@@ -21,15 +24,49 @@ function renderTrash(){
   }
   if(!target.children.length)target.append(node('p','回收站是空的。','empty-library'));
 }
+async function confirmDuplicate(submit,question){
+  try{return await submit({});}
+  catch(error){
+    if(error.status!==409||!error.duplicate?.id)throw error;
+    if(!confirm('图库中已有相同图片「'+error.duplicate.title+'」。'+question))return null;
+    return submit({allowDuplicate:true,duplicateId:error.duplicate.id});
+  }
+}
 async function trashAction(work,permanent){
   if(busy)return;if(permanent&&!confirm(`彻底删除「${work.title}」？图片和资料将无法恢复。`))return;
   busy=true;renderTrash();$('#trash-message').textContent='正在处理…';
-  try{const result=await context.api('/api/admin/trash/'+work.id+(permanent?'':'/restore'),context.json(permanent?'DELETE':'POST',permanent?{confirm:true}:{}));await context.refresh();$('#trash-message').textContent=result.cleanupPending?'已移除，云端文件将稍后重试清理。':permanent?'已彻底删除。':'作品已恢复。';}
-  catch(error){$('#trash-message').textContent=error.message;}finally{busy=false;renderTrash();}
+  try{
+    const url='/api/admin/trash/'+work.id;
+    const result=permanent?await context.api(url,context.json('DELETE',{confirm:true,editVersion:work.editVersion})):
+      await confirmDuplicate(fields=>context.api(url+'/restore',context.json('POST',{...fields,editVersion:work.editVersion})),
+        '仍要恢复「'+work.title+'」并保留两份吗？'+(work.status==='draft'?'':'恢复后会重新公开。'));
+    if(!result){$('#trash-message').textContent='已取消恢复，作品仍在回收站。';return;}
+    const synced=await context.syncCommitted(permanent?{purged:work.id}:{restored:result.work,index:result.index});
+    const done=result.cleanupPending?'已移除，云端文件将稍后重试清理。':permanent?'已彻底删除。':'作品已恢复。';
+    $('#trash-message').textContent=done+(synced?'':'完整列表暂未同步，关闭后可点击“刷新图库”。');
+  }
+  catch(error){
+    if(error.code==='EDIT_CONFLICT'||error.status===404)await context.refresh().catch(()=>{});
+    $('#trash-message').textContent=error.message;
+  }finally{busy=false;renderTrash();}
+}
+function planFields(settings){
+  const {enabled,hour,keep,keepLocal=keep,mode='portable'}=settings;
+  return {enabled,hour,mode,retention:[keep,keepLocal]};
+}
+function showPlan({enabled,hour,mode,retention:[keep,keepLocal]}){
+  const fields=$('#auto-backup-form').elements;
+  fields.enabled.value=enabled?'on':'off';fields.hour.value=hour;fields.mode.value=mode;
+  fields.keep.value=keep;fields.keepLocal.value=keepLocal;fields.keepLocal.max=keep;
 }
 function renderBackups(state){
+  renderBackupHealth(state);
   if(!state.running && $('#auto-backup-message').textContent.startsWith('正在备份'))$('#auto-backup-message').textContent=state.lastError || '备份已完成。';
-  const form=$('#auto-backup-form');if(!backupDirty){form.elements.enabled.value=state.settings.enabled?'on':'off';form.elements.hour.value=state.settings.hour;form.elements.keep.value=state.settings.keep;form.elements.mode.value=state.settings.mode||'portable';form.elements.keepLocal.value=state.settings.keepLocal??state.settings.keep;form.elements.keepLocal.max=state.settings.keep;}
+  const form=$('#auto-backup-form');
+  if(!backupDirty){
+    planBase=planFields(state.settings);planVersion=state.editVersion;
+    showPlan(planBase);
+  }
   for(const control of form.elements)control.disabled=state.running;
   $('#run-auto-backup').disabled=state.running;$('#run-auto-backup').textContent=state.running?'备份进行中…':'立即备份';
   $('#backup-destination').textContent='本地：'+state.destination+(state.offsite?' · 异地：'+state.offsite.bucket:' · 尚未配置异地备份');
@@ -37,11 +74,34 @@ function renderBackups(state){
   $('#backup-warning').hidden=!state.lastError;$('#backup-warning').textContent=state.lastError || '';
   if(state.lastError)$('#auto-backup-status').append(node('p',state.lastError,'form-message'));
   const history=$('#backup-history');history.replaceChildren();
-  for(const item of state.records){const row=node('div',undefined,'backup-history-row'),link=node('a','下载备份 ↓','text-link');link.href='/api/admin/backups/'+encodeURIComponent(item.name)+'/download';row.append(node('span',date(item.createdAt)),node('span',(item.bytes/1048576).toFixed(1)+' MB','field-help'),link);const checksum=node('details'),summary=node('summary','校验与恢复');checksum.append(summary,node('code',item.sha256),node('p',item.mode==='references'?'轻量备份：需要保留云端图片。':'完整备份：包含图片，可独立恢复。','field-help'));row.append(checksum);history.append(row);}
+  for(const item of state.records){
+    const row=node('div',undefined,'backup-history-row');
+    const meta=node('div'),where=item.localRemoved?'仅异地':item.offsite?'本地 + 异地':'本地';
+    meta.append(node('strong',date(item.createdAt)),node('small',(item.mode==='references'?'轻量':'完整')+' · '+where+' · '+formatBytes(item.bytes)));
+    const checksum=node('details'),summary=node('summary','校验与恢复');
+    checksum.append(summary,node('code',item.sha256),node('p',item.mode==='references'?'恢复需要保留云端图片。':'含图片，可独立恢复。','field-help'));
+    row.append(meta);
+    if(!item.localRemoved){
+      const link=node('a','下载备份 ↓','text-link');
+      link.href='/api/admin/backups/'+encodeURIComponent(item.name)+'/download';row.append(link);
+    }else row.append(node('span','请从异地取回','field-help'));
+    row.append(checksum);history.append(row);
+  }
   if(!state.records.length)history.append(node('p','还没有备份记录。','field-help'));
   clearTimeout(poll);if(state.running&&!document.hidden&&!$('#storage-panel').hidden)poll=setTimeout(loadBackups,2000);
 }
-async function loadBackups(){try{renderBackups(await context.api('/api/admin/backups'));}catch(error){$('#auto-backup-message').textContent=error.message;}}
+async function loadBackups(){
+  if(planSaving)return;
+  const request=++backupRequest;
+  try{
+    const state=await context.api('/api/admin/backups');
+    if(request===backupRequest)renderBackups(state);
+  }catch(error){
+    if(request!==backupRequest)return;
+    $('#backup-health').replaceChildren(node('p','备份状态读取失败，请刷新记录。','admin-alert'));
+    $('#auto-backup-message').textContent=error.message;
+  }
+}
 export function mountLifecycle(next){
   context=next;if($('#trash-dialog').open)renderTrash();if(initialized)return;initialized=true;
   const alert=node('p','','admin-alert');alert.id='backup-warning';alert.hidden=true;$('#dashboard').prepend(alert);
@@ -50,19 +110,70 @@ export function mountLifecycle(next){
   const keepLabel=node('label','其中在本地保留'),keep=node('input');keep.name='keepLocal';keep.type='number';keep.min=1;keep.max=30;keep.value=7;keep.required=true;keepLabel.append(keep);
   form.querySelector('button').before(modeLabel,keepLabel,node('p','轻量备份仅适用于全部图片已迁入 OSS 的作品库。系统保留备份引用的图片，过期后再清理；请勿在云控制台手动删除这些文件。','field-help'));
   const guide=node('details',undefined,'backup-guidance');guide.append(node('summary','异地备份与恢复方法'),node('p','在服务器私有配置中填写备份专用 OSS Bucket 与密钥，重启后自动启用同步。同步成功后才清理旧副本。恢复时下载备份、保存校验值，在新目录运行恢复命令。具体步骤见仓库《备份与恢复.md》。'));$('#backup-history').after(guide);
+  for(const control of form.elements)control.disabled=true;
   loadBackups();
   $('#open-trash').onclick=async()=>{$('#trash-message').textContent='';try{const result=await context.api('/api/admin/trash');context.portfolio.trash=result.works;renderTrash();$('#trash-dialog').showModal();}catch(error){context.toast(error.message);}};
   $('#close-trash').onclick=()=>{if(!busy)$('#trash-dialog').close();};$('#trash-dialog').addEventListener('cancel',event=>{if(busy)event.preventDefault();});
   $('#replace-image-form').elements.photo.onchange=()=>{if(previewURL)URL.revokeObjectURL(previewURL);const file=$('#replace-image-form').elements.photo.files[0];previewURL=file?URL.createObjectURL(file):'';$('#replace-image-preview').hidden=!file;if(file)$('#replace-image-preview').src=previewURL;};
   $('#replace-image-form').onsubmit=async event=>{
     event.preventDefault();if(replacing)return;if(context.editDirty()){$('#replace-image-message').textContent='请先保存作品信息，再替换图片。';return;}
-    const body=new FormData(event.target);replacing=true;for(const control of event.target.elements)control.disabled=true;$('#save-work').disabled=true;$('#replace-image-message').textContent='正在处理新图片…';
-    try{const result=await context.api('/api/works/'+replacementId+'/image',{method:'POST',body});context.onReplaced(result.work);beginReplacement(replacementId);await context.refresh();context.toast('图片已替换，作品链接保持不变');}
-    catch(error){$('#replace-image-message').textContent=error.message;}finally{replacing=false;for(const control of event.target.elements)control.disabled=false;$('#save-work').disabled=false;}
+    const body=new FormData(event.target);
+    body.set('editVersion',context.editVersion());
+    replacing=true;$('#replace-image-message').textContent='正在处理新图片…';
+    try{
+      await withLockedControls($('#edit-dialog'),async()=>{
+        let result;
+        try{result=await confirmDuplicate(fields=>{
+          for(const [key,value] of Object.entries(fields))body.set(key,value);
+          return context.api('/api/works/'+replacementId+'/image',{method:'POST',body});
+        },'仍要替换当前图片吗？替换后两幅作品将使用相同图片。');
+        }catch(error){
+          if(error.code!=='EDIT_CONFLICT')throw error;
+          await context.reloadWork();
+          $('#replace-image-message').textContent='其他窗口已修改作品，尚未替换。已保留所选图片，请核对新资料后再提交。';
+          return;
+        }
+        if(!result){$('#replace-image-message').textContent='已取消替换，原图片未变。';return;}
+        context.onReplaced(result.work);beginReplacement(replacementId);
+        const synced=await context.syncCommitted({saved:[result.work]});
+        $('#work-message').textContent=synced?'图片已替换，作品链接保持不变。':'图片已替换。完整图库暂未同步，关闭后可点击“刷新图库”。';
+        $('#work-message').classList.add('success');
+      });
+    }catch(error){$('#replace-image-message').textContent=error.message;}
+    finally{replacing=false;}
   };
   $('[data-tab="storage-panel"]').addEventListener('click',loadBackups);$('#refresh-backups').onclick=loadBackups;
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!$('#storage-panel').hidden)loadBackups();});
-  $('#auto-backup-form').oninput=()=>{backupDirty=true;form.elements.keepLocal.max=Number(form.elements.keep.value)||30;};
-  $('#auto-backup-form').onsubmit=async event=>{event.preventDefault();if(busy)return;busy=true;const form=event.target,button=form.querySelector('button');button.disabled=true;try{const state=await context.api('/api/admin/backups',context.json('PUT',{enabled:form.elements.enabled.value==='on',hour:Number(form.elements.hour.value),keep:Number(form.elements.keep.value),keepLocal:Number(form.elements.keepLocal.value),mode:form.elements.mode.value}));backupDirty=false;renderBackups(state);$('#auto-backup-message').textContent='备份计划已保存。';}catch(error){$('#auto-backup-message').textContent=error.message;}finally{busy=false;button.disabled=false;}};
+  const message=$('#auto-backup-message'),run=$('#run-auto-backup');
+  form.oninput=()=>{
+    backupDirty=true;form.elements.keepLocal.max=Number(form.elements.keep.value)||30;
+    message.textContent='备份计划有未保存的修改';
+  };
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(planSaving||run.disabled)return;
+    const fields=form.elements;
+    const payload={editVersion:planVersion,enabled:fields.enabled.value==='on',hour:Number(fields.hour.value),
+      keep:Number(fields.keep.value),keepLocal:Number(fields.keepLocal.value),mode:fields.mode.value};
+    planSaving=true;run.disabled=true;
+    // Ignore any pending poll that started before this save.
+    ++backupRequest;clearTimeout(poll);
+    message.textContent='正在保存备份计划…';
+    try{
+      const state=await withLockedControls(form,()=>context.api('/api/admin/backups',context.json('PUT',payload)));
+      backupDirty=false;
+      renderBackups(state);
+      message.textContent='备份计划已保存。';
+    }catch(error){
+      if(error.code==='EDIT_CONFLICT'&&error.latest){
+        const previous=planBase;
+        backupDirty=false;
+        renderBackups(error.latest);
+        const merged=mergeConfig(previous,planFields(payload),planBase);
+        backupDirty=merged.dirty;showPlan(merged.fields);
+        message.textContent=conflictNotice('备份计划',merged);
+      }else{run.disabled=false;message.textContent=error.message;}
+    }finally{planSaving=false;}
+  };
   $('#run-auto-backup').onclick=async()=>{const b=$('#run-auto-backup');b.disabled=true;try{await context.api('/api/admin/backups/run',context.json('POST',{}));$('#auto-backup-message').textContent='正在备份，期间请稍候再修改作品。';await loadBackups();}catch(error){$('#auto-backup-message').textContent=error.message;b.disabled=false;}};
 }

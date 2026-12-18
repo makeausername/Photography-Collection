@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { Readable } from 'node:stream';
 const root = path.resolve(import.meta.dirname, '..');
@@ -16,7 +16,29 @@ async function start() {
   await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(Error('测试服务器启动超时')), 10000); server.stdout.once('data', () => { clearTimeout(timer); resolve(); }); server.once('exit', code => { clearTimeout(timer); reject(Error('启动失败 ' + code)); }); server.once('error', reject); });
 }
 async function stop() { if (!server || server.exitCode !== null) return; const done = new Promise(resolve => server.once('exit', resolve)); server.kill(); await done; }
-function request(url, method = 'GET', body, authenticated = true, origin = base) { return fetch(base + url, { method, headers: { ...(method !== 'GET' ? { Origin: origin } : {}), ...(body && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...(authenticated && cookie ? { Cookie: cookie } : {}) }, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined }); }
+function rawRequest(url, method = 'GET', body, authenticated = true, origin = base) { return fetch(base + url, { method, headers: { ...(method !== 'GET' ? { Origin: origin } : {}), ...(body && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...(authenticated && cookie ? { Cookie: cookie } : {}) }, body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined }); }
+// Normal edits start from a fresh admin view. Conflict tests use rawRequest
+// to send the exact version held by each independent editor.
+async function request(url,method='GET',body,authenticated=true,origin=base){
+  if(authenticated&&cookie&&method==='PUT'&&['/api/settings','/api/hero','/api/featured','/api/admin/backups'].includes(url)){
+    const plan=url==='/api/admin/backups';
+    const state=await rawRequest(plan?url:'/api/admin/portfolio').then(r=>r.json());
+    body={editVersion:plan?state.editVersion:state.versions?.[url.slice(5)],...body};
+  }
+  const match=url.match(/^\/api\/(works|series|admin\/trash)\/([^/]+)(?:\/(image|restore))?$/);
+  if(match&&authenticated&&method!=='GET'&&cookie){
+    const state=await rawRequest('/api/admin/portfolio').then(r=>r.json());
+    const list=state[match[1]==='admin/trash'?'trash':match[1]]||[];
+    if(match[2]==='batch'){
+      body={versions:Object.fromEntries(list.map(w=>[w.id,w.editVersion])),...body};
+    }else{
+      const editVersion=list.find(w=>w.id===match[2])?.editVersion;
+      if(body instanceof FormData){if(editVersion&&!body.has('editVersion'))body.set('editVersion',editVersion);}
+      else body={editVersion,...body};
+    }
+  }
+  return rawRequest(url,method,body,authenticated,origin);
+}
 test('中文后台上传、访问控制、持久化及删除', async t => {
   dir = await mkdtemp(path.join(os.tmpdir(), 'photo-portfolio-test-')); await start(); t.after(stop);
   await t.test('公共页面可直接访问且仅包含对应栏目', async () => {
@@ -99,7 +121,12 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     await request('/api/works/'+pano.id,'PUT',{status:'draft'});assert.equal((await request('/panorama/'+pano.id+'/1/f/0/0.webp')).status,404);await request('/api/works/'+pano.id,'PUT',{status:'published',panoramaMode:'auto'});
     assert.equal((await request('/api/admin/insights','GET',undefined,false)).status,401);
     await request('/api/events','POST',{event:'view',work:photo.id},false);await request('/api/events','POST',{event:'view',work:photo.id},false);
-    assert.equal((await request('/api/admin/insights').then(r=>r.json())).totals.view,1);
+    const report=await request('/api/admin/insights').then(r=>r.json());
+    assert.equal(report.totals.view,1);
+    assert.equal(report.daily.length,30);
+    assert.equal(report.daily.at(-1).view,1);
+    assert.equal((await request('/api/admin/insights?days=90').then(r=>r.json())).daily.length,90);
+    assert.equal((await request('/api/admin/insights?days=0')).status,400);
     assert.equal((await request('/api/events','POST',{event:'view',work:'missing'},false)).status,404);
   });
   await t.test('随记真实路由鉴权、图片可读及公开入口撤回',async()=>{
@@ -175,7 +202,12 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     const f = form(jpeg, 'photo'); f.delete('status'); f.set('uploadId', '11111111-1111-4111-8111-111111111111');
     const created = await request('/api/works','POST',f).then(r=>r.json());
     assert.equal(created.status,'draft');
-    assert.equal((await request('/api/works','POST',f).then(r=>r.json())).id,created.id);
+    f.set('status','published');f.set('year','2026');f.set('title','重试时的新标题');
+    const retried=await request('/api/works','POST',f).then(r=>r.json());
+    assert.equal(retried.id,created.id);
+    assert.equal(retried.status,'draft');
+    assert.equal(retried.title,created.title);
+    assert.equal(retried.year,created.year);
     const pub = await request('/api/portfolio','GET',undefined,false).then(r=>r.json());
     assert.ok(!pub.works.some(w=>w.id===created.id));
     assert.equal((await request(created.image,'GET',undefined,false)).status,404);
@@ -304,7 +336,7 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     await request('/api/settings','PUT',settings);
     await request('/api/featured','PUT',{featuredPhotos:[],featuredPanoramas:[]});
   });
-  await t.test('封面轮播校验、独立排序、裁切持久化和下架回退', async () => {
+  await t.test('封面轮播校验、独立排序、裁切持久化和下架回退', async group => {
     await request('/api/works/batch','PATCH',{ids:[photo.id],changes:{status:'published'}});
     const another=await request('/api/works','POST',form(jpeg,'photo')).then(r=>r.json());
     const slides=[{workId:another.id,x:25,y:70,mobileX:80,mobileY:35},{workId:photo.id,x:50,y:50,mobileX:50,mobileY:50}];
@@ -312,6 +344,37 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     for(const invalid of [[{...slides[0],workId:pano.id}],[slides[0],slides[0]],[{...slides[0],x:101}],[{...slides[0],mobileX:'20'}],Array(6).fill(slides[0]),null]) assert.equal((await request('/api/hero','PUT',{slides:invalid})).status,400);
     for (const playback of [{heroAutoplay:'yes'},{heroAutoplay:false},{heroInterval:2},{heroInterval:31},{heroInterval:7.5},{heroInterval:'bad'}]) assert.equal((await request('/api/hero','PUT',{slides,...playback})).status,400);
     assert.equal((await request('/api/hero','PUT',{slides,heroAutoplay:'off',heroInterval:10})).status,200);
+    await group.test('旧窗口不能覆盖邮箱、精选和轮播，各编辑区互不干扰',async()=>{
+      const read=()=>rawRequest('/api/admin/portfolio').then(r=>r.json());
+      const {versions,settings}=await read();
+      const fields={
+        settings:{...settings,email:'new@example.org'},
+        featured:{featuredPhotos:[photo.id],featuredPanoramas:[]},
+        hero:{slides:[...slides].reverse(),heroInterval:10}
+      };
+      for(const [key,body] of Object.entries(fields)){
+        const url='/api/'+key;
+        assert.equal((await rawRequest(url,'PUT',body)).status,428);
+        const saved=await rawRequest(url,'PUT',{...body,editVersion:versions[key]});
+        assert.equal(saved.status,200);
+        assert.equal((await saved.json()).editVersion,(await read()).versions[key]);
+      }
+      for(const [key,body] of Object.entries({
+        settings:{...settings,subtitle:'older'},featured:{featuredPhotos:[another.id],featuredPanoramas:[]},hero:{slides,heroInterval:15}
+      })){
+        const conflict=await rawRequest('/api/'+key,'PUT',{...body,editVersion:versions[key]});
+        assert.equal(conflict.status,409);
+        const result=await conflict.json();assert.equal(result.code,'EDIT_CONFLICT');
+        if(key==='settings')assert.equal(result.latest.email,'new@example.org');
+      }
+      const current=await read();
+      assert.equal(current.settings.email,'new@example.org');
+      assert.deepEqual(current.settings.featuredPhotos,[photo.id]);
+      assert.deepEqual(current.heroSlides,[...slides].reverse());
+      assert.equal(current.settings.heroInterval,10);
+      assert.equal((await request('/api/settings','PUT',settings)).status,200);
+      assert.equal((await request('/api/featured','PUT',{featuredPhotos:[],featuredPanoramas:[]})).status,200);
+    });
     // Older callers updating only slides must preserve the playback preferences.
     assert.equal((await request('/api/hero','PUT',{slides})).status,200);
     let site=await request('/api/site').then(r=>r.json());assert.deepEqual(site.heroSlides.map(s=>s.work.id),[another.id,photo.id]);assert.equal(site.heroSlides[0].mobileX,80);assert.deepEqual(site.photos,[]);assert.equal(site.settings.heroAutoplay,'off');assert.equal(site.settings.heroInterval,10);
@@ -414,10 +477,151 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     assert.equal((await request('/api/admin/trash/'+photo.id,'DELETE',{confirm:true})).status,200);
     assert.equal((await request(photo.image)).status,404);assert.equal((await readdir(path.join(dir,'uploads'))).length,before-2);
   });
+  await t.test('多窗口并发上传同图只保存一份，原请求重放与明确另存仍可用', async () => {
+    const source=await sharp({create:{width:1600,height:800,channels:3,background:'#537245'}}).jpeg().toBuffer();
+    function send(id,copy=false,kind='photo'){
+      const f=form(source,kind);
+      f.set('status','draft');f.set('uploadId',id);
+      if(!copy)f.delete('allowDuplicate');
+      return request('/api/works','POST',f);
+    }
+    const results=await Promise.all([send(randomUUID()),send(randomUUID()),send(randomUUID())]);
+    assert.deepEqual(results.map(r=>r.status).sort(),[201,409,409]);
+    const saved=await results.find(r=>r.status===201).json();
+    for(const r of results.filter(r=>r.status===409)){
+      assert.equal((await r.json()).duplicate.id,saved.id);
+    }
+    const replay=await send(saved.uploadId);
+    assert.equal(replay.status,200);
+    assert.equal((await replay.json()).id,saved.id);
+    const snapshot=await request('/api/admin/portfolio').then(r=>r.json());
+    assert.equal(snapshot.works.filter(w=>w.sourceHash===saved.sourceHash).length,1);
+    assert.equal((await send(randomUUID(),true)).status,201);
+    assert.equal((await send(randomUUID(),false,'panorama')).status,201);
+  });
+  function draftForm(buffer,confirmation){
+    const f=form(buffer,'photo');
+    f.set('status','draft');
+    f.delete('allowDuplicate');
+    if(confirmation){f.set('allowDuplicate','true');f.set('duplicateId',confirmation);}
+    return f;
+  }
+  const sample=background=>sharp({create:{width:840,height:600,channels:3,background}}).jpeg().toBuffer();
+  const snapshot=()=>request('/api/admin/portfolio').then(r=>r.json());
+  await t.test('两个窗口修改作品及系列时旧版不能重新公开或覆盖排序，批量写入原子拒绝',async()=>{
+    const group=await rawRequest('/api/series','POST',{title:'冲突测试',status:'published'}).then(r=>r.json());
+    async function member(color){
+      const data=draftForm(await sample(color));
+      data.set('seriesId',group.id);data.set('status','published');
+      return rawRequest('/api/works','POST',data).then(r=>r.json());
+    }
+    const a=await member('#ea3287'),b=await member('#23abca');
+    const work='/api/works/'+a.id,series='/api/series/'+group.id;
+    const workPage='/api/work/'+a.id,seriesPage='/series/'+group.id;
+    const publicGet=url=>rawRequest(url,'GET',undefined,false);
+    for(const url of [workPage,seriesPage])assert.equal((await publicGet(url)).status,200);
+    assert.equal((await publicGet(workPage).then(r=>r.text())).includes('editVersion'),false);
+    const newGroup=await rawRequest(series,'PUT',{title:group.title,status:'draft',workOrder:[b.id,a.id],editVersion:group.editVersion}).then(r=>r.json());
+    assert.notEqual(newGroup.editVersion,group.editVersion);
+    const outdated={title:'旧页改名',status:'published',workOrder:[a.id,b.id]};
+    assert.equal((await rawRequest(series,'PUT',outdated)).status,428);
+    assert.equal((await rawRequest(series,'PUT',{...outdated,editVersion:group.editVersion})).status,409);
+    const stored=(await snapshot()).series.find(s=>s.id===group.id);
+    assert.deepEqual(stored.workOrder,[b.id,a.id]);
+    assert.equal((await publicGet(seriesPage)).status,404);
+    const versions={[a.id]:a.editVersion,[b.id]:b.editVersion};
+    const hidden=await rawRequest('/api/works/batch','PATCH',{ids:[a.id],versions,changes:{status:'draft'}}).then(r=>r.json());
+    const stale={title:'只改标题',status:'published'};
+    assert.equal((await rawRequest(work,'PUT',stale)).status,428);
+    const conflict=await rawRequest(work,'PUT',{...stale,editVersion:a.editVersion});
+    assert.equal(conflict.status,409);
+    assert.equal((await conflict.json()).code,'EDIT_CONFLICT');
+    const batch={ids:[b.id,a.id],versions,changes:{status:'published',location:'不能部分生效'}};
+    assert.equal((await rawRequest('/api/works/batch','PATCH',batch)).status,409);
+    assert.equal((await snapshot()).works.find(w=>w.id===b.id).location,b.location);
+    assert.equal((await publicGet(workPage)).status,404);
+    const image=draftForm(await sample('#179121'));image.set('editVersion',a.editVersion);
+    assert.equal((await rawRequest(work+'/image','POST',image)).status,409);
+    assert.equal((await rawRequest(work,'DELETE',{editVersion:a.editVersion})).status,409);
+    const reviewed=await rawRequest(work,'PUT',{title:'核对后改名',editVersion:hidden.works[0].editVersion});
+    assert.equal(reviewed.status,200);assert.equal((await reviewed.json()).status,'draft');
+    assert.equal((await publicGet(workPage)).status,404);
+  });
+  await t.test('恢复和替换回执提供可重建图库的真实位置、预览和后续编辑版本',async()=>{
+    const work=await rawRequest('/api/works','POST',draftForm(await sample('#badbaa'))).then(r=>r.json());
+    const url='/api/works/'+work.id,restore='/api/admin/trash/'+work.id+'/restore';
+    const gone=await rawRequest(url,'DELETE',{editVersion:work.editVersion}).then(r=>r.json());
+    assert.equal((await rawRequest(restore,'POST',{editVersion:work.editVersion})).status,409);
+    const restored=await rawRequest(restore,'POST',{editVersion:gone.work.editVersion}).then(r=>r.json());
+    assert.deepEqual((await snapshot()).works[restored.index],restored.work);
+    const image=draftForm(await sample('#1abc57'));image.set('editVersion',restored.work.editVersion);
+    const result=await rawRequest(url+'/image','POST',image).then(r=>r.json());
+    assert.notEqual(result.work.preview,work.preview);
+    assert.notEqual(result.work.editVersion,restored.work.editVersion);
+    assert.deepEqual((await snapshot()).works[restored.index],result.work);
+    assert.equal((await rawRequest(url,'PUT',{title:'替换后保存',editVersion:result.work.editVersion})).status,200);
+  });
+  await t.test('同图恢复和替换需确认，取消不写库不改图片，替换排除作品自身',async()=>{
+    const source=await sample('#fedcba');
+    const original=await request('/api/works','POST',draftForm(source)).then(r=>r.json());
+    assert.equal((await request('/api/works/'+original.id+'/image','POST',draftForm(source))).status,200);
+    assert.equal((await request('/api/works/'+original.id,'DELETE')).status,200);
+    const copy=await request('/api/works','POST',draftForm(source)).then(r=>r.json());
+    const target=await request('/api/works','POST',draftForm(await sample('#ae2233'))).then(r=>r.json());
+    const restore='/api/admin/trash/'+original.id+'/restore';
+    const replace='/api/works/'+target.id+'/image';
+    const files=await readdir(path.join(dir,'uploads'));
+    for(const response of [await request(restore,'POST',{}),await request(replace,'POST',draftForm(source))]){
+      assert.equal(response.status,409);
+      assert.equal((await response.json()).duplicate.id,copy.id);
+    }
+    const before=await snapshot();
+    assert.ok(before.trash.some(w=>w.id===original.id));
+    assert.equal(before.works.find(w=>w.id===target.id).image,target.image);
+    assert.deepEqual(await readdir(path.join(dir,'uploads')),files);
+    assert.equal((await request(restore,'POST',{allowDuplicate:true,duplicateId:'stale'})).status,409);
+    assert.equal((await request(restore,'POST',{allowDuplicate:true,duplicateId:copy.id})).status,200);
+    const conflict=await request(replace,'POST',draftForm(source));
+    assert.equal(conflict.status,409);
+    const confirmed=await request(replace,'POST',draftForm(source,(await conflict.json()).duplicate.id));
+    assert.equal(confirmed.status,200);
+    assert.equal((await confirmed.json()).work.id,target.id);
+    const after=await snapshot();
+    assert.equal(after.works.filter(w=>w.sourceHash===original.sourceHash).length,3);
+    assert.ok(!after.trash.some(w=>w.id===original.id));
+  });
+  await t.test('上传、回收站恢复、替换同时提交同一张原图，只允许一项直接成功',async()=>{
+    const source=await sample('#def198');
+    const original=await request('/api/works','POST',draftForm(source)).then(r=>r.json());
+    const target=await request('/api/works','POST',draftForm(await sample('#105483'))).then(r=>r.json());
+    assert.equal((await request('/api/works/'+original.id,'DELETE')).status,200);
+    const responses=await Promise.all([
+      request('/api/works','POST',draftForm(source)),
+      request('/api/admin/trash/'+original.id+'/restore','POST',{}),
+      request('/api/works/'+target.id+'/image','POST',draftForm(source))
+    ]);
+    assert.equal(responses.filter(r=>r.ok).length,1);
+    const matches=(await snapshot()).works.filter(w=>w.sourceHash===original.sourceHash);
+    assert.equal(matches.length,1);
+    for(const r of responses.filter(r=>!r.ok)){
+      assert.equal(r.status,409);
+      assert.equal((await r.json()).duplicate.id,matches[0].id);
+    }
+  });
   await t.test('自动备份鉴权、计划保存和归档恢复', async () => {
     assert.equal((await request('/api/admin/backups','GET',undefined,false)).status,401);
     assert.equal((await request('/api/admin/backups/run','POST',{},false)).status,401);
     assert.equal((await request('/api/admin/backups','PUT',{enabled:true,hour:24,keep:7})).status,400);
+    const url='/api/admin/backups';
+    const plan=await rawRequest(url).then(r=>r.json());
+    const changes={enabled:true,hour:3,keep:7};
+    assert.equal((await rawRequest(url,'PUT',changes)).status,428);
+    const enabled=await rawRequest(url,'PUT',{...changes,editVersion:plan.editVersion});
+    assert.equal(enabled.status,200);
+    const stale=await rawRequest(url,'PUT',{...plan.settings,hour:4,editVersion:plan.editVersion});
+    assert.equal(stale.status,409);
+    assert.equal((await stale.json()).latest.settings.enabled,true);
+    assert.equal((await rawRequest(url).then(r=>r.json())).settings.enabled,true);
     assert.equal((await request('/api/admin/backups','PUT',{enabled:false,hour:4,keep:2})).status,200);
     assert.equal((await request('/api/admin/backups/run','POST',{})).status,202);
     let state;for(let i=0;i<100;i++){state=await request('/api/admin/backups').then(r=>r.json());if(!state.running)break;await new Promise(resolve=>setTimeout(resolve,50));}

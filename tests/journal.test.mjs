@@ -35,6 +35,70 @@ test('随记草稿隔离、发布版本、并发冲突、撤回和转义',async 
   db.works[0].status='draft';assert.ok(!journalArticle(db,journalEntries(db)[0]).includes('/media/p/'));
   entry=await req(url,'PUT',{revision:entry.revision,draft:entry.draft,action:'unpublish'}).then(r=>r.json());assert.ok(entry.draft.title);assert.equal((await req('/journal/'+entry.id)).status,404);assert.equal(journalList(db,{home:true}),'');
 });
+test('首次保存直接写入正文，空白草稿删除校验登录、版本、内容和公开状态',async t=>{
+  let db={works:[],journal:[]};
+  const app=express();
+  app.use(express.json());
+  mountJournal(app,{admin:(req,res,next)=>req.get('x-admin')==='yes'?next():res.sendStatus(401),snapshot:()=>db,save:next=>{db=next;}});
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base='http://127.0.0.1:'+server.address().port+'/api/admin/journal';
+  const send=(method,body,id='',auth=true)=>fetch(base+(id?'/'+id:''),{
+    method,headers:{'Content-Type':'application/json',...(auth?{'x-admin':'yes'}:{})},body:JSON.stringify(body)
+  });
+  const draft={title:'开篇',blocks:[{type:'text',text:'第一段'}]};
+  assert.equal((await send('POST',{draft:{title:' ',blocks:[]}})).status,400);
+  assert.equal((await send('POST',{draft:{title:'标题',blocks:[]},action:'publish'})).status,400);
+  assert.equal(db.journal.length,0);
+  const first=await send('POST',{draft}).then(r=>r.json());
+  assert.equal(first.draft.blocks[0].text,'第一段');
+  assert.equal(first.live,null);
+  assert.equal((await send('DELETE',{revision:first.revision},first.id)).status,409);
+  const live=await send('POST',{draft,action:'publish'}).then(r=>r.json());
+  assert.equal(live.live.title,'开篇');
+  const cleared=await send('PUT',{revision:live.revision,draft:{blocks:[]}},live.id).then(r=>r.json());
+  assert.equal((await send('DELETE',{revision:cleared.revision},live.id)).status,409);
+  const blank=await send('POST',{}).then(r=>r.json());
+  assert.equal((await send('DELETE',{revision:1},blank.id,false)).status,401);
+  assert.equal((await send('DELETE',{revision:2},blank.id)).status,409);
+  assert.equal((await send('DELETE',{revision:1},blank.id)).status,200);
+  assert.equal((await send('DELETE',{revision:1},blank.id)).status,404);
+  assert.deepEqual(db.journal.map(e=>e.id),[live.id,first.id]);
+});
+test('空组图允许保留草稿但不能发布，已关联的系列清空后不再输出失效链接',async t=>{
+  let db={settings:{name:'测试'},works:[],series:[{id:'s',title:'组图',status:'published'}],journal:[]};
+  const app=express();
+  app.use(express.json());
+  mountJournal(app,{admin:(_req,_res,next)=>next(),snapshot:()=>db,save:next=>{db=next;}});
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const url='http://127.0.0.1:'+server.address().port+'/api/admin/journal';
+  const draft={title:'测试',seriesId:'s',blocks:[{type:'text',text:'正文'}]};
+  const send=(action,id)=>fetch(id?url+'/'+id:url,{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:1,draft,action})});
+  const entry=await send('save').then(r=>r.json());
+  assert.equal(entry.draft.seriesId,'s');
+  assert.equal((await send('publish',entry.id)).status,400);
+  db.works.push({id:'p',seriesId:'s',status:'draft'});
+  assert.equal((await send('publish',entry.id)).status,400);
+  assert.equal(db.journal[0].revision,1);
+  db.works[0].status='published';
+  assert.equal((await send('publish',entry.id)).status,200);
+  const article=()=>journalArticle(db,journalEntries(db)[0]);
+  assert.match(article(),/href="\/series\/s"/);
+  db.works[0].status='draft';
+  assert.doesNotMatch(article(),/href="\/series\/s"/);
+  db.works[0].status='published';
+  db.series[0].status='draft';
+  assert.doesNotMatch(article(),/href="\/series\/s"/);
+  db.series[0].status='published';
+  assert.match(article(),/href="\/series\/s"/);
+  db.works=[];
+  assert.doesNotMatch(article(),/href="\/series\/s"/);
+  assert.equal(db.journal[0].live.seriesId,'s');
+});
+
 test('纯文字随记及首页不再重复组图，备份恢复保留草稿和发布稿',async()=>{
   const dir=await mkdtemp(path.join(tmpdir(),'journal-'));const repository=openPortfolio(dir);
   const entry={id:'entry',revision:2,draft:{title:'待续',blocks:[{type:'text',text:'还在写'}]},live:{title:'一则随记',blocks:[{type:'text',text:'纯文字也可以。'}],publishedAt:new Date().toISOString()}};

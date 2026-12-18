@@ -99,7 +99,11 @@ app.post('/api/events',(req,res)=>{
   if(!isAdmin(req)&&req.get('DNT')!=='1')stats.record(work,event,req.ip || '');
   res.sendStatus(204);
 });
-app.get('/api/admin/insights',admin,(req,res)=>res.json(stats.report(db.works)));
+app.get('/api/admin/insights',admin,(req,res)=>{
+  const period=req.query.days ?? '30';
+  if(!['7','30','90'].includes(period))return res.status(400).json({error:'请选择 7、30 或 90 天'});
+  res.set('Cache-Control','private, no-store').json(stats.report(db.works,Date.now(),Number(period)));
+});
 app.get('/api/library-facets',(req,res)=>{
   if(req.query.series&&!publicSeries(db).some(s=>s.id===req.query.series))return res.sendStatus(404);
   const works=queryWorks(db,{kind:req.query.kind,series:req.query.series});
@@ -121,19 +125,23 @@ app.get('/api/work/:id', (req, res) => {
   res.json({ work: publicWork(work), previous: index > 0 ? works[index - 1].id : null, next: index >= 0 && index < works.length - 1 ? works[index + 1].id : null, position: index + 1, total: works.length });
 });
 app.put('/api/featured', admin, (req, res) => {
+  if (!checkEdit(res, featuredSelection(), req.body?.editVersion)) return;
   const patch = {};
   for (const [key, kind, max] of [['featuredPhotos', 'photo', 6], ['featuredPanoramas', 'panorama', 3]]) {
     const ids = req.body[key];
     if (!Array.isArray(ids) || ids.length > max || new Set(ids).size !== ids.length || ids.some(id => !db.works.some(work => work.id === id && work.kind === kind && published(work)))) return res.status(400).json({ error: '精选只能选择已发布作品，照片最多六张，全景最多三个' });
     patch[key] = ids;
   }
-  save({ ...db, settings: { ...db.settings, ...patch } }); res.json({ ok: true });
+  save({ ...db, settings: { ...db.settings, ...patch } });
+  res.json({ok:true, editVersion:editVersion(featuredSelection())});
 });
 app.put('/api/hero', admin, (req, res) => {
+  if (!checkEdit(res, heroSelection(), req.body?.editVersion)) return;
   try {
     const heroSlides = parseHeroSlides(req.body.slides, db.works);
     const playback = parseHeroPlayback(req.body, db.settings);
-    save({...db, settings:{...db.settings, heroSlides, ...playback}}); res.json({ok:true});
+    save({...db, settings:{...db.settings, heroSlides, ...playback}});
+    res.json({ok:true, editVersion:editVersion(heroSelection())});
   } catch (error) { res.status(400).json({error:error.message}); }
 });
 app.get('/api/admin/storage', admin, async (req, res, next) => {
@@ -154,29 +162,70 @@ app.get('/api/admin/backup', admin, async (req, res) => {
 });
 const backups=await automaticBackups({dataDir,directory:process.env.BACKUP_DIR || undefined,snapshot:()=>db,storage,offsite:await offsiteBackup(),
   acquire:manual=>{if(exporting||maintenance||activeWrites>(manual?1:0))return false;exporting=true;return true;},release:()=>{exporting=false;}});
-app.get('/api/admin/backups',admin,(req,res)=>res.json(backups.status()));
-app.put('/api/admin/backups',admin,async(req,res)=>{try{res.json(await backups.configure(req.body));}catch(error){res.status(400).json({error:error.message});}});
+const backupView=state=>({...state,editVersion:editVersion(state.settings)});
+app.get('/api/admin/backups',admin,(req,res)=>res.json(backupView(backups.status())));
+app.put('/api/admin/backups',admin,async(req,res)=>{
+  const state=backups.status();
+  if(!checkEdit(res,state.settings,req.body?.editVersion,backupView(state)))return;
+  try{res.json(backupView(await backups.configure(req.body)));}
+  catch(error){res.status(400).json({error:error.message});}
+});
 app.post('/api/admin/backups/run',admin,(req,res)=>{if(!backups.start(true))return res.status(409).json({error:'正在保存或备份，请稍后重试'});res.status(202).json({ok:true});});
 app.get('/api/admin/backups/:name/download',admin,async(req,res)=>{try{res.set('Cache-Control','private, no-store');res.download(await backups.file(req.params.name));}catch{try{const stream=await backups.remote(req.params.name);res.attachment(req.params.name);stream.on('error',()=>res.destroy());stream.pipe(res);}catch{res.status(404).json({error:'备份文件暂时无法读取，请检查异地存储配置'});}}});
+// Only admin responses carry edit versions. Hash the committed record, not
+// its list position, so unrelated uploads and restarts do not invalidate it.
+const editVersion = record => createHash('sha256').update(JSON.stringify(record)).digest('hex');
+const editable = record => ({...record, editVersion:editVersion(record)});
+// Version the data shown in each independent editor, including automatic
+// selections. Unrelated writes and backup history must not expire a draft.
+function siteFields(){
+  const {featuredPhotos,featuredPanoramas,heroSlides,heroAutoplay,heroInterval,profilePhoto,profilePhotoKey,...fields}=protectionSettings(db.settings);
+  return fields;
+}
+function featuredSelection(){
+  const selected=(key,kind,limit)=>{
+    const available=new Set(db.works.filter(w=>w.kind===kind&&published(w)).map(w=>w.id));
+    return db.settings[key]?.filter(id=>available.has(id)) ?? [...available].slice(0,limit);
+  };
+  return {photo:selected('featuredPhotos','photo',6),panorama:selected('featuredPanoramas','panorama',3)};
+}
+function heroSelection(){
+  const {heroSlides,heroAutoplay='on',heroInterval=7}=db.settings;
+  const slides=Array.isArray(heroSlides)?heroSlides.filter(slide=>db.works.some(w=>w.id===slide.workId&&w.kind==='photo'&&published(w))):resolveHeroSlides(db);
+  return {slides,heroAutoplay,heroInterval};
+}
+function checkEdit(res, record, version, latest) {
+  if (version && record && version === editVersion(record)) return true;
+  res.status(version ? 409 : 428).json({
+    code:'EDIT_CONFLICT',latest,
+    error:version ? '内容已在其他窗口变更，本次修改未提交，请核对最新内容。' : '缺少编辑版本，请刷新后台后再操作。'
+  });
+  return false;
+}
 app.post('/api/series', admin, (req, res) => {
   const title = text(req.body.title, 80), status = req.body.status || 'draft';
   if (!title || !['draft', 'published'].includes(status)) return res.status(400).json({error:'请填写系列名称并选择发布状态'});
   const entry = { id: randomUUID(), title, location:text(req.body.location,100), period:text(req.body.period,80), description: text(req.body.description, 1500), status };
-  save({ ...db, series: [...(db.series || []), entry] }); res.status(201).json(entry);
+  save({ ...db, series: [...(db.series || []), entry] }); res.status(201).json(editable(entry));
 });
 app.put('/api/series/:id', admin, (req, res) => {
   const current = (db.series || []).find(item => item.id === req.params.id);
   if (!current) return res.sendStatus(404);
+  if (!checkEdit(res,current,req.body?.editVersion)) return;
   const title = text(req.body.title, 80), status = req.body.status || current.status;
   if (!title || !['draft', 'published'].includes(status)) return res.status(400).json({error:'请填写系列名称并选择发布状态'});
   const coverWorkId = text(req.body.coverWorkId, 80);
   if (coverWorkId && !db.works.some(work => work.id === coverWorkId && work.seriesId === current.id && published(work))) return res.status(400).json({error:'封面请选择该系列已发布的作品'});
   let workOrder=current.workOrder;
-  if(req.body.workOrder!==undefined) {try{workOrder=parseSeriesOrder(req.body.workOrder,db.works,current.id);}catch(error){return res.status(409).json({error:error.message});}}
+  if(req.body.workOrder!==undefined) {try{workOrder=parseSeriesOrder(req.body.workOrder,db.works,current.id);}catch(error){return res.status(409).json({code:'MEMBERS_CHANGED',error:error.message});}}
   const updated = {...current, title, location:text(req.body.location,100), period:text(req.body.period,80), description:text(req.body.description,1500), status, coverWorkId,...(workOrder?{workOrder}:{})};
-  save({...db,series:db.series.map(item=>item.id===current.id?updated:item)}); res.json(updated);
+  save({...db,series:db.series.map(item=>item.id===current.id?updated:item)}); res.json(editable(updated));
 });
-app.get('/api/admin/portfolio', admin, (req, res) => res.json({ ...db, settings: protectionSettings(db.settings), heroSlides: Array.isArray(db.settings.heroSlides) ? db.settings.heroSlides.filter(slide => db.works.some(work => work.id === slide.workId && work.kind === 'photo' && published(work))) : resolveHeroSlides(db) }));
+app.get('/api/admin/portfolio', admin, (req, res) => res.json({
+  ...db, works:db.works.map(editable), series:(db.series||[]).map(editable), trash:(db.trash||[]).map(editable),
+  settings: protectionSettings(db.settings), heroSlides:heroSelection().slides,
+  versions:{settings:editVersion(siteFields()),featured:editVersion(featuredSelection()),hero:editVersion(heroSelection())}
+}));
 app.get('/api/session', (req, res) => res.json({ authenticated: isAdmin(req), setupRequired: !auth, canSetup: !auth && local(req) }));
 app.post('/api/setup', (req, res) => {
   if (auth) return res.status(409).json({ error: '管理员密码已经设置' });
@@ -214,6 +263,26 @@ function workStatus(value, fallback = 'draft') {
   return value;
 }
 const pendingUploads = new Set();
+const pendingImages = new Map();
+// Upload, restore and replacement share one lock per type and original file.
+// Legacy works without a source hash cannot be compared by original bytes.
+async function lockSource(kind, sourceHash) {
+  if (!sourceHash) return () => {};
+  const key = kind + ':' + sourceHash;
+  while (pendingImages.has(key)) await pendingImages.get(key);
+  const { promise, resolve } = Promise.withResolvers();
+  pendingImages.set(key, promise);
+  return () => { pendingImages.delete(key); resolve(); };
+}
+function rejectDuplicate(req, res, kind, sourceHash, excludeId) {
+  if (!sourceHash) return false;
+  const duplicate = db.works.find(work => work.id !== excludeId && work.sourceHash === sourceHash && work.kind === kind);
+  if (!duplicate) return false;
+  const {allowDuplicate, duplicateId} = req.body || {};
+  if ((allowDuplicate === 'true' || allowDuplicate === true) && (!duplicateId || duplicateId === duplicate.id)) return false;
+  res.status(409).json({ error: '这张图片已经上传：' + duplicate.title, duplicate: { id: duplicate.id, title: duplicate.title } });
+  return true;
+}
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024, files: 1, fields: 14 } });
 app.post('/api/profile-photo', admin, upload.single('photo'), async (req, res, next) => {
   try {
@@ -236,22 +305,22 @@ app.get('/profile.webp', async (req,res) => {
   catch {res.sendStatus(503);}
 });
 app.post('/api/works', admin, upload.single('photo'), async (req, res, next) => {
-  let image, preview, uploadId;
+  let image, preview, uploadId, releaseImage;
   try {
     const fields = workFields(req.body);
     const status = workStatus(req.body.status);
     if (req.body.uploadId) {
       if (!/^[a-f0-9-]{36}$/.test(req.body.uploadId)) return res.status(400).json({ error: '上传标识无效，请重新选择文件' });
       const existing = db.works.find(work => work.uploadId === req.body.uploadId);
-      if (existing) return res.json(existing);
+      if (existing) return res.json(editable(existing));
       if (pendingUploads.has(req.body.uploadId)) return res.status(409).json({ error: '这张照片仍在处理，请稍后重试' });
       uploadId = req.body.uploadId; pendingUploads.add(uploadId);
     }
     if (!req.file) return res.status(400).json({ error: '请选择照片' });
     const kind = req.body.kind === 'panorama' ? 'panorama' : 'photo';
     const sourceHash = createHash('sha256').update(req.file.buffer).digest('hex');
-    const duplicate = db.works.find(work => work.sourceHash === sourceHash && work.kind === kind);
-    if (duplicate && req.body.allowDuplicate !== 'true') return res.status(409).json({ error: '这张图片已经上传：' + duplicate.title, duplicate: { id: duplicate.id, title: duplicate.title } });
+    releaseImage = await lockSource(kind, sourceHash);
+    if (rejectDuplicate(req, res, kind, sourceHash)) return;
     const meta = await sharp(req.file.buffer, { limitInputPixels: 160000000 }).metadata();
     if (!['jpeg', 'png', 'webp'].includes(meta.format) || (meta.pages || 1) > 1) return res.status(400).json({ error: '请上传静态 JPG、PNG 或 WebP 图片' });
     const rotated = [5, 6, 7, 8].includes(meta.orientation);
@@ -263,12 +332,15 @@ app.post('/api/works', admin, upload.single('photo'), async (req, res, next) => 
     await storage.put('uploads/'+image,sourceBuffer);
     await storage.put('uploads/'+preview,await pipeline.clone().resize({ width: 600, height: 600, fit: 'inside', withoutEnlargement: true }).webp({ quality: 85, effort: 4 }).toBuffer());
     const work = { id, ...fields, sourceHash, kind, status, width: stored.width, height: stored.height, ...(uploadId ? { uploadId } : {}), image: `/uploads/${image}`, preview: `/uploads/${preview}`, demo: false, createdAt: new Date().toISOString() };
-    save({ ...db, works: [work, ...db.works] }); res.status(201).json(work);
+    save({ ...db, works: [work, ...db.works] }); res.status(201).json(editable(work));
   } catch (error) {
     for (const file of [image, preview].filter(Boolean)) await storage.remove('uploads/'+file).catch(()=>{});
     if (/标题|分类|状态|系列|授权|全景显示|Input|image|pixel|buffer|unsupported|corrupt/i.test(error.message)) return res.status(400).json({ error: /标题|分类|状态|系列|授权|全景显示/.test(error.message) ? error.message : '图片无法读取或像素过大，请导出为 JPG 后重试（最大 1.6 亿像素）' });
     next(error);
-  } finally { if (uploadId) pendingUploads.delete(uploadId); }
+  } finally {
+    releaseImage?.();
+    if (uploadId) pendingUploads.delete(uploadId);
+  }
 });
 app.patch('/api/works/batch', admin, (req, res) => {
   const { ids, changes } = req.body;
@@ -282,14 +354,18 @@ app.patch('/api/works/batch', admin, (req, res) => {
     if ('status' in changes) patch.status = workStatus(changes.status);
     if ('seriesId' in changes) { patch.seriesId = text(changes.seriesId,80); if (patch.seriesId && !(db.series || []).some(series=>series.id===patch.seriesId)) throw Error('旅行系列不存在'); }
     const selected = new Set(ids);
+    for(const work of db.works){
+      if(selected.has(work.id)&&!checkEdit(res,work,req.body.versions?.[work.id]))return;
+    }
     save({ ...db, works: db.works.map(work => selected.has(work.id) ? { ...work, ...patch } : work) });
-    res.json({ updated: ids.length });
+    res.json({ updated: ids.length, works:db.works.filter(w=>selected.has(w.id)).map(editable) });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.put('/api/works/:id', admin, (req, res) => {
   const work = db.works.find(x => x.id === req.params.id);
   if (!work) return res.status(404).json({ error: '作品不存在' });
-  try { const updated = { ...work, ...workFields({ ...work, ...req.body }), status: workStatus(req.body.status, work.status || 'published') }; save({ ...db, works: db.works.map(w => w.id === work.id ? updated : w) }); res.json(updated); }
+  if(!checkEdit(res,work,req.body?.editVersion))return;
+  try { const updated = { ...work, ...workFields({ ...work, ...req.body }), status: workStatus(req.body.status, work.status || 'published') }; save({ ...db, works: db.works.map(w => w.id === work.id ? updated : w) }); res.json(editable(updated)); }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post('/api/works/:id/first', admin, (req, res) => {
@@ -298,11 +374,26 @@ app.post('/api/works/:id/first', admin, (req, res) => {
   save({ ...db, works: [db.works[index], ...db.works.filter((_, i) => i !== index)] }); res.json({ ok: true });
 });
 app.delete('/api/works/:id', admin, (req, res) => {
-  try{save(recycleWork(db,req.params.id));res.json({ok:true,retentionDays:TRASH_DAYS});}
+  const current=db.works.find(w=>w.id===req.params.id);
+  if(!current)return res.status(404).json({error:'作品不存在'});
+  if(!checkEdit(res,current,req.body?.editVersion))return;
+  try{save(recycleWork(db,req.params.id));res.json({ok:true,retentionDays:TRASH_DAYS,work:editable(db.trash[0])});}
   catch(error){res.status(404).json({error:error.message});}
 });
-app.get('/api/admin/trash',admin,(req,res)=>res.json({works:db.trash || [],retentionDays:TRASH_DAYS}));
-app.post('/api/admin/trash/:id/restore',admin,(req,res)=>{try{save(restoreWork(db,req.params.id));res.json({ok:true});}catch(error){res.status(404).json({error:error.message});}});
+app.get('/api/admin/trash',admin,(req,res)=>res.json({works:(db.trash || []).map(editable),retentionDays:TRASH_DAYS}));
+app.post('/api/admin/trash/:id/restore',admin,async(req,res)=>{
+  const work=db.trash?.find(item=>item.id===req.params.id);
+  if(!work)return res.status(404).json({error:'回收站中没有这幅作品'});
+  const release=await lockSource(work.kind,work.sourceHash);
+  try{
+    const current=db.trash?.find(item=>item.id===work.id);
+    if(!checkEdit(res,current,req.body?.editVersion))return;
+    if(rejectDuplicate(req,res,work.kind,work.sourceHash))return;
+    save(restoreWork(db,work.id));
+    const index=db.works.findIndex(item=>item.id===work.id);
+    res.json({ok:true,work:editable(db.works[index]),index});
+  }finally{release();}
+});
 async function removeUnusedFiles(urls) {
   const referenced=referencedFiles(db);let pending=false;
   for(const url of new Set(urls))if(url?.startsWith('/uploads/')&&!referenced.has(url.slice(1))) {try{await storage.remove(url.slice(1));}catch{pending=true;}}
@@ -315,6 +406,7 @@ async function purgeWork(id) {
 }
 app.delete('/api/admin/trash/:id',admin,async(req,res)=>{
   if(req.body.confirm!==true)return res.status(400).json({error:'请确认永久删除，删除后无法恢复'});
+  if(!checkEdit(res,db.trash?.find(w=>w.id===req.params.id),req.body.editVersion))return;
   try{res.json({ok:true,cleanupPending:await purgeWork(req.params.id)});}catch(error){res.status(404).json({error:error.message});}
 });
 const replacing=new Set();
@@ -322,22 +414,32 @@ app.post('/api/works/:id/image',admin,upload.single('photo'),async(req,res)=>{
   const work=db.works.find(item=>item.id===req.params.id);
   if(!work)return res.status(404).json({error:'作品不存在'});
   if(!req.file)return res.status(400).json({error:'请选择替换图片'});
+  if(!checkEdit(res,work,req.body.editVersion))return;
   if(replacing.has(work.id))return res.status(409).json({error:'这幅作品正在替换，请稍后重试'});
-  replacing.add(work.id);let prepared,switched=false;
+  replacing.add(work.id);let prepared,switched=false,release;
   try {
-    prepared=await prepareWorkImages(req.file.buffer,work.kind,storage);
+    const sourceHash=createHash('sha256').update(req.file.buffer).digest('hex');
+    release=await lockSource(work.kind,sourceHash);
+    if(rejectDuplicate(req,res,work.kind,sourceHash,work.id))return;
+    prepared=await prepareWorkImages(req.file.buffer,work.kind,storage,sourceHash);
     const current=db.works.find(item=>item.id===work.id);
-    if(!current||current.image!==work.image){res.status(409).json({error:'作品已发生变化，请刷新后重试'});return;}
+    if(!checkEdit(res,current,req.body.editVersion))return;
     const updated={...current,...prepared,demo:false};
     if(current.demo)for(const key of ['credit','source','licenseUrl'])delete updated[key];
     save({...db,works:db.works.map(item=>item.id===work.id?updated:item)});switched=true;
     const cleanupPending=await removeUnusedFiles([work.image,work.preview]);
-    res.json({work:updated,cleanupPending});
+    res.json({work:editable(updated),cleanupPending});
   } catch {res.status(400).json({error:'替换未完成。请检查图片格式、全景比例和存储连接；原图片仍保留。'});}
-  finally {if(prepared&&!switched)await removeUnusedFiles([prepared.image,prepared.preview]);replacing.delete(work.id);}
+  finally {
+    release?.();
+    replacing.delete(work.id);
+    if(prepared&&!switched)await removeUnusedFiles([prepared.image,prepared.preview]);
+  }
 });
 app.put('/api/settings', admin, (req, res) => {
   const body = req.body;
+  const fields=siteFields();
+  if(!checkEdit(res,fields,body?.editVersion,editable(fields)))return;
   let protection;
   try { protection = parseProtection(body, db.settings); } catch (error) { return res.status(400).json({ error: error.message }); }
   if (!text(body.name, 40)) return res.status(400).json({ error: '请填写网站名称' });
@@ -353,7 +455,7 @@ app.put('/api/settings', admin, (req, res) => {
   if (footer.icpNumber && !/^[\u4e00-\u9fff]ICP备\d{6,20}号(?:-\d+)?$/.test(footer.icpNumber)) return res.status(400).json({ error: '请填写完整 ICP 备案号，例如：沪ICP备2025140939号-1' });
   if (footer.policeNumber && !/^[\u4e00-\u9fff]+公网安备\s*\d{14}\s*号$/.test(footer.policeNumber)) return res.status(400).json({ error: '请填写完整公安备案号，包含 14 位数字和末尾的“号”' });
   save({ ...db, settings: { ...db.settings, name: text(body.name, 40), subtitle: text(body.subtitle, 60), headline: text(body.headline ?? db.settings.headline, 100), coverWorkId, shareCoverWorkId, bio: text(body.bio, 1500), email, wechat: text(body.wechat, 80), ...footer, ...protection } });
-  res.json(db.settings);
+  res.json(editable(siteFields()));
 });
 app.post('/api/password', admin, (req, res) => {
   const { current, password } = req.body;

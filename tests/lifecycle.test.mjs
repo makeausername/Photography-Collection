@@ -18,7 +18,13 @@ test('北京时间日计划、错过计划补跑与备份保留',async()=>{
   assert.equal(nextBackupAt(3,Date.parse('2026-09-25T19:00:00Z')),'2026-09-26T19:00:00.000Z');
   const dir=await mkdtemp(path.join(os.tmpdir(),'backup-lifecycle-'));let now=Date.parse('2026-09-26T00:00:00Z'),blocked=false,fail=false,locked=false;
   const options={dataDir:dir,snapshot:()=>({settings:{},works:[]}),now:()=>now,acquire:()=>{if(blocked||locked)return false;locked=true;return true;},release:()=>{locked=false;},exporter:async(a,b,output)=>{if(fail)throw Error('synthetic failure');output.end('complete backup');}};
-  const manager=await automaticBackups(options);await manager.configure({enabled:true,hour:3,keep:2});
+  const manager=await automaticBackups(options);
+  const saving=manager.configure({enabled:true,hour:3,keep:2});
+  assert.equal(manager.status().settings.enabled,false);
+  assert.equal(manager.start(true),false);
+  await assert.rejects(manager.configure({enabled:false,hour:5,keep:2}),/正在保存/);
+  await saving;
+  assert.equal(manager.status().settings.enabled,true);
   for(let i=0;i<3;i++){now++;assert.equal(manager.start(true),true);assert.equal(manager.start(true),false);await manager.wait();}
   assert.equal(manager.status().records.length,2);assert.equal((await readdir(path.join(dir,'auto-backups'))).length,2);
   const previous=structuredClone(manager.status().records);fail=true;manager.start(true);await manager.wait();assert.deepEqual(manager.status().records,previous);assert.ok(manager.status().lastError);assert.equal(locked,false);
