@@ -1,3 +1,4 @@
+import { bindPhotoSwipe } from './photo-gestures.js';
 import { track } from './insights.js';
 import { loadBrowseState, saveBrowseState } from './browse-state.js';
 import { mountHero } from './hero.js';
@@ -14,83 +15,192 @@ let place=initialValue('location'),year=initialValue('year'),sort=initialValue('
 function initialValue(key){return new URLSearchParams(location.search).get(key)||'';}
 const initial = new URLSearchParams(location.search);
 let selected = initial.get('category') || '', query = initial.get('q') || '', portfolio, player, currentWork, lastFocus, toastTimer, neighbors = {}, viewerTicket = 0;
-const listTickets = {photo:0,panorama:0};
-let photoPage = Math.max(1,Number(initial.get('page'))||1), panoPage = photoPage;
-let photoWorks = [], panoWorks = [], photoTotal = 0, panoTotal = 0;
-let stepping = false;
+const initialPage = Math.max(1, Math.min(1000000, parseInt(initial.get('page'), 10) || 1));
+const collections = {
+  photo: { target:$('#gallery'), pagination:$('#gallery-pagination'), progress:$('#gallery-progress'), button:$('#load-more'), card:photoCard },
+  panorama: { target:$('#pano-gallery'), pagination:$('#pano-pagination'), progress:$('#pano-progress'), button:$('#pano-load-more'), card:panoCard }
+};
+let viewerScope, viewerRequest;
 async function fetchJSON(url) { const response = await fetch(url); if (!response.ok) throw Error('暂时无法加载，请重试。'); return response.json(); }
 function toast(message) { const notice = $('#toast'); (document.fullscreenElement || ($('#viewer-dialog').open ? $('#viewer-dialog') : document.body)).append(notice); notice.textContent = message; notice.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => notice.hidden = true, 3500); }
 function params(kind, number) { const p = new URLSearchParams(); if(kind)p.set('kind',kind);if(number)p.set('page',number);if(selected)p.set('category',selected);if(query)p.set('q',query);if(seriesId)p.set('series',seriesId);if(place)p.set('location',place);if(year)p.set('year',year);if(sort)p.set('sort',sort);return p; }
-function image(work, preview = true) { const img = el('img'); img.src = preview ? work.preview : work.image; if(preview || work.kind === 'photo'){img.srcset = imageSources(img.getAttribute('src'),work,preview?1200:portfolio.settings.displayMax);img.sizes=preview?'(max-width:700px) 90vw,30vw':'100vw';} img.alt=work.title;img.loading='lazy';img.decoding='async';img.dataset.artwork='';img.draggable=portfolio.settings.imageGuard!=='on';return img; }
+function image(work, preview = true) { const img = el('img'); img.src = preview ? work.preview : work.image; if(preview || work.kind === 'photo'){img.srcset = imageSources(img.getAttribute('src'),work,preview?1200:portfolio.settings.displayMax);img.sizes=preview?'(max-width:700px) 90vw,30vw':'100vw';} if(work.width && work.height){img.width=work.width;img.height=work.height;}img.alt=work.title;img.loading='lazy';img.decoding='async';img.dataset.artwork='';img.draggable=portfolio.settings.imageGuard!=='on';return img; }
 function workLink(work, cls) { const a=el('a',cls);a.href='/work/'+encodeURIComponent(work.id);a.dataset.workId=work.id;a.setAttribute('aria-label',(work.kind==='photo'?'查看作品：':'进入360度全景：')+work.title);a.onclick=e=>{if(e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();open(work);};return a; }
 function photoCard(work) { const a=workLink(work,'photo-card'), frame=el('div','photo-frame'), meta=el('div','card-meta');frame.append(image(work),el('span','photo-open','↗'));meta.append(el('h3','',work.title),el('p','',[work.location,work.year].filter(Boolean).join(' / ')));a.append(frame,meta);return a; }
 function panoCard(work) { const a=workLink(work,'pano-card'), content=el('div','pano-content'), copy=el('div');copy.append(el('p','','360° 全景'),el('h3','',work.title),el('p','',work.location));content.append(copy,el('span','pano-enter','进入全景 ↗'));a.append(image(work),content);return a; }
-function renderCollection(kind, append = false) {
-  const photo=kind==='photo', target=$(photo?'#gallery':'#pano-gallery');if(!target)return;
-  const works=photo?photoWorks:panoWorks,total=photo?photoTotal:panoTotal,currentPage=photo?photoPage:panoPage,limit=photo?6:3;
-  const start=append?target.children.length:0;
-  if(append)target.append(...works.slice(start).map(photo?photoCard:panoCard));else target.replaceChildren(...works.map(photo?photoCard:panoCard));
-  if(append)target.children[start]?.focus({preventScroll:true});
-  if(!works.length)target.append(el('p','empty-state','没有符合条件的作品。'));
-  const pagination=$(photo?'#gallery-pagination':'#pano-pagination'), progress=$(photo?'#gallery-progress':'#pano-progress'), button=$(photo?'#load-more':'#pano-load-more');
-  pagination.hidden=page==='home'||!total;
-  if(!photo&&page==='series')target.closest('section').hidden=!total;
-  progress.textContent=`已显示 ${works.length} / ${total} 幅${currentPage*limit>=total?' · 已全部显示':''}`;
-  button.hidden=currentPage*limit>=total;
-  if(photo){$('#photo-count').hidden=page==='home';$('#photo-count').textContent=page==='home'?'':total+' 幅作品';$('#demo-note').hidden=!works.some(w=>w.demo);}
+function renderCollection(kind, data, append = false, restore = false) {
+  const list = collections[kind];
+  const {target, pagination, progress, button, card, firstPage} = list;
+  const {works, total, limit} = data;
+  const cards = works.map(card);
+  if (append) {
+    target.append(...cards);
+    if (!restore) cards[0]?.focus({preventScroll:true});
+  } else {
+    target.replaceChildren(...cards);
+    if (!works.length) target.append(el('p','empty-state',total ? '这一页没有作品。' : '没有符合条件的作品。'));
+  }
+  list.page = data.page;
+  list.pages = data.pages;
+  list.total = total;
+  list.count = (append ? list.count : 0) + works.length;
+  if (kind === 'photo') {
+    $('#photo-count').hidden = page === 'home';
+    $('#photo-count').textContent = page === 'home' ? '' : total+' 幅作品';
+    if (!append) $('#demo-note').hidden = true;
+    if (works.some(w=>w.demo)) $('#demo-note').hidden = false;
+  } else if (page === 'series') target.closest('section').hidden = !total;
+  if (page === 'home') return;
+  pagination.hidden = !total;
+  button.hidden = list.page >= list.pages;
+  if (firstPage === 1) {
+    progress.textContent = '已显示 '+list.count+' / '+total+' 幅'+(list.count === total ? ' · 已全部显示' : '');
+  } else {
+    const offset = (firstPage-1)*limit;
+    progress.textContent = list.count ? '第 '+(offset+1)+'–'+(offset+list.count)+' 幅 / 共 '+total+' 幅' : '共 '+total+' 幅';
+    if (!append && total) {
+      const prev = el('a','load-more',list.count ? '← 上一页' : '返回第一页');
+      const url = new URL(location.href);
+      if (list.count && firstPage > 2) url.searchParams.set('page',firstPage-1);
+      else url.searchParams.delete('page');
+      prev.href = url.href;
+      button.before(prev);
+    }
+  }
 }
-function filterButtons(){const target=$('#filters');if(!target)return;target.hidden=page==='home';target.replaceChildren(...['',...portfolio.categories].map(category=>{const b=el('button','filter'+(selected===category?' active':''),category||'全部');b.setAttribute('aria-pressed',String(selected===category));b.onclick=()=>{selected=category;photoPage=panoPage=1;updateURL();filterButtons();loadLists();};return b;}));}
+function filterButtons(){const target=$('#filters');if(!target)return;target.hidden=page==='home';target.replaceChildren(...['',...portfolio.categories].map(category=>{const b=el('button','filter'+(selected===category?' active':''),category||'全部');b.setAttribute('aria-pressed',String(selected===category));b.onclick=()=>{selected=category;updateURL();filterButtons();loadLists();};return b;}));}
 function updateURL(){const p=params();p.delete('series');history.replaceState(null,'',location.pathname+(p.size?'?'+p:'')+location.hash);$('#clear-search')?.toggleAttribute('hidden',!query);}
-async function loadList(kind, append=false){
-  const ticket=++listTickets[kind];
-  const photo=kind==='photo',target=$(photo?'#gallery':'#pano-gallery');if(!target)return;
-  const button=$(photo?'#load-more':'#pano-load-more');button.disabled=true;
-  const number=photo?photoPage:panoPage;
-  try{const data=await fetchJSON('/api/library?'+params(kind,number));if(ticket!==listTickets[kind])return;if(photo){photoWorks=append?[...photoWorks,...data.works]:data.works;photoTotal=data.total;}else{panoWorks=append?[...panoWorks,...data.works]:data.works;panoTotal=data.total;}renderCollection(kind,append);}
-  catch(error){if(ticket!==listTickets[kind])return;toast(error.message);if(append){if(photo)photoPage--;else panoPage--;}else{target.replaceChildren(el('p','empty-state',error.message));const retry=el('button','load-more','重新加载');retry.onclick=()=>loadLists();target.append(retry);}}
-  finally{if(ticket===listTickets[kind])button.disabled=false;}
+// A new filter owns both the cards and the pager. Only commit a page after it loads.
+async function loadList(kind, firstPage = 1, restoreTo = firstPage, append = false) {
+  const list = collections[kind];
+  const {target, pagination, button} = list;
+  if (!target) return;
+  if (append && (list.request || !list.page || list.page >= list.pages)) return;
+  list.request?.abort();
+  const request = list.request = new AbortController();
+  let timeout;
+  button.disabled = true;
+  target.setAttribute('aria-busy','true');
+  if (!append) {
+    const initialRender = list.firstPage === undefined;
+    list.firstPage = firstPage;
+    list.page = list.pages = list.count = 0;
+    pagination.hidden = true;
+    pagination.querySelector('a')?.remove();
+    if (kind === 'photo') {
+      $('#photo-count').textContent = '';
+      $('#demo-note').hidden = true;
+    }
+    if (page === 'series') target.closest('section').hidden = false;
+    // Server-rendered links already match the initial URL. Only clear stale results.
+    if (!initialRender || !target.querySelector('[data-work-id]')) {
+      target.replaceChildren(el('p','empty-state','正在加载作品…'));
+    }
+  }
+  try {
+    do {
+      const number = list.page ? list.page+1 : firstPage;
+      timeout = setTimeout(()=>request.abort(),12000);
+      const response = await fetch('/api/library?'+params(kind,number), {signal:request.signal});
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      clearTimeout(timeout);
+      if (list.request !== request) return;
+      if (list.page && data.total !== list.total) {
+        toast('作品数量有变化，已重新加载列表。');
+        return loadList(kind,list.firstPage);
+      }
+      renderCollection(kind, data, !!list.page, !append);
+    } while (list.page < restoreTo && list.page < list.pages);
+  } catch {
+    if (list.request !== request) return;
+    if (list.page) {
+      toast('暂时无法加载，请再次点击加载更多。');
+    } else {
+      const retry = el('button','load-more','重新加载');
+      retry.type='button';
+      retry.onclick=async()=>{
+        await loadList(kind,firstPage,restoreTo);
+        if (document.activeElement === document.body) target.querySelector('a,button')?.focus();
+      };
+      target.replaceChildren(el('p','empty-state','暂时无法加载，请重试。'),retry);
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (list.request === request) {
+      list.request = null;
+      target.removeAttribute('aria-busy');
+      button.disabled = !list.page || list.page >= list.pages;
+    }
+  }
 }
-async function loadLists(){await Promise.all(['photo','panorama'].map(kind=>loadList(kind,false)));}
-function renderHome(){photoWorks=portfolio.photos;panoWorks=portfolio.panoramas;photoTotal=portfolio.totalPhotos;panoTotal=portfolio.totalPanoramas;renderCollection('photo');renderCollection('panorama');for(const [id,href,label]of [['gallery-pagination','/works','浏览全部摄影作品 →'],['pano-pagination','/panoramas','浏览全部全景 →']]){const target=$('#'+id);target.hidden=false;const a=el('a','text-link',label);a.href=href;target.replaceChildren(a);}}
+async function loadLists(firstPage = 1, saved = null) {
+  await Promise.all(Object.keys(collections).map(kind =>
+    loadList(kind,firstPage,Math.min(saved?.[kind === 'photo' ? 'photoPage' : 'panoPage'] || firstPage,firstPage+99))));
+}
+function renderHome() {
+  for (const [kind,works,total,href,label] of [
+    ['photo',portfolio.photos,portfolio.totalPhotos,'/works','浏览全部摄影作品 →'],
+    ['panorama',portfolio.panoramas,portfolio.totalPanoramas,'/panoramas','浏览全部全景 →']
+  ]) {
+    renderCollection(kind,{works,total});
+    const target = collections[kind].pagination;
+    target.hidden = false;
+    const a = el('a','text-link',label);
+    a.href = href;
+    target.replaceChildren(a);
+  }
+}
 async function init(){
   portfolio=await fetchJSON('/api/site');
-  for(const nav of document.querySelectorAll('.page-links'))nav.hidden=true;
+  if (['works','panoramas','series'].includes(page)) {
+    for (const nav of document.querySelectorAll('.page-links')) nav.hidden = true;
+  }
   document.body.classList.toggle('protect-images',portfolio.settings.imageGuard==='on');
   for(const img of document.querySelectorAll('img[data-artwork]'))img.draggable=portfolio.settings.imageGuard!=='on';
   filterButtons();
   if(page==='series')$('#works-title').textContent='系列作品';
-  if($('#search-query')){$('#search-query').value=query;$('#clear-search').hidden=!query;$('#public-search').onsubmit=e=>{e.preventDefault();query=$('#search-query').value.trim();photoPage=panoPage=1;updateURL();loadLists();};$('#clear-search').onclick=()=>{$('#search-query').value=query='';photoPage=panoPage=1;updateURL();loadLists();};}
+  if($('#search-query')){$('#search-query').value=query;$('#clear-search').hidden=!query;$('#public-search').onsubmit=e=>{e.preventDefault();query=$('#search-query').value.trim();updateURL();loadLists();};$('#clear-search').onclick=()=>{$('#search-query').value=query='';updateURL();loadLists();};}
   if(page==='home'){
-    mountHero(portfolio.heroSlides || [], portfolio.settings, open);
+    mountHero(portfolio.heroSlides || [], portfolio.settings, work => open(work, null, 'hero'));
     renderHome();
   }else if(['works','panoramas','series'].includes(page)){
-    await mountBrowseFilters();
-    if(savedBrowse){
-      const targetPhoto=Math.min(savedBrowse.photoPage||1,100),targetPano=Math.min(savedBrowse.panoPage||1,100);
-      photoPage=panoPage=1;await loadLists();
-      for(let i=2;i<=Math.max(targetPhoto,targetPano);i++){if(i<=targetPhoto&&$('#gallery')&&photoWorks.length<photoTotal){photoPage=i;await loadList('photo',true);}if(i<=targetPano&&$('#pano-gallery')&&panoWorks.length<panoTotal){panoPage=i;await loadList('panorama',true);}}
+    void mountBrowseFilters();
+    await loadLists(initialPage,savedBrowse);
+    if (savedBrowse && browseKey === location.pathname+location.search) {
       await Promise.all([...document.querySelectorAll('main img')].filter(img=>img.getBoundingClientRect().top<savedBrowse.y+innerHeight).map(img=>Promise.race([img.decode().catch(()=>{}),new Promise(r=>setTimeout(r,1500))])));
-      scrollTo(0,savedBrowse.y||0);
-    }else await loadLists();
+      if (browseKey === location.pathname+location.search && !viewer.open) scrollTo(0,savedBrowse.y||0);
+    }
   }
   if(page==='work'){
-    const info=await fetchJSON('/api/work/'+encodeURIComponent(document.body.dataset.workId));seriesId=info.work.seriesId || '';track('view',info.work.id);$('#detail-view').onclick=()=>open(info.work);$('#detail-share').onclick=()=>openShare(info.work);
+    const info=await fetchJSON('/api/work/'+encodeURIComponent(document.body.dataset.workId));seriesId=info.work.seriesId || '';track('view',info.work.id);$('#detail-view').onclick=()=>open(info.work, info);$('#detail-share').onclick=()=>openShare(info.work);
     if(initial.get('share')==='wechat'){history.replaceState(null,'',location.pathname);openShare(info.work);}
   }
   if(page==='about'&&initial.get('work')){
     try{const info=await fetchJSON('/api/work/'+encodeURIComponent(initial.get('work')));$('#contact-context').textContent='咨询作品：'+info.work.title;const a=$('#licensing-email');if(a)a.href='mailto:'+portfolio.settings.email+'?subject='+encodeURIComponent('图片使用咨询 · '+info.work.title)+'&body='+encodeURIComponent('作品：'+info.work.title+'\n链接：'+location.origin+'/work/'+info.work.id+'\n用途：\n使用范围：');}catch{}
   }
 }
-if($('#load-more'))$('#load-more').onclick=()=>{photoPage++;loadList('photo',true);};
-if($('#pano-load-more'))$('#pano-load-more').onclick=()=>{panoPage++;loadList('panorama',true);};
-async function open(work, stepping = false) {
+for (const [kind,list] of Object.entries(collections)) {
+  if (list.button) list.button.onclick = () => loadList(kind,list.firstPage,list.firstPage,true);
+}
+async function open(work, info = null, scope = page === 'home' ? 'featured' : 'library', prepared = null) {
+  resetSwipe();
+  viewerRequest?.abort();
+  viewerRequest = null;
   const ticket = ++viewerTicket;
   player?.destroy(); player = null;
   currentWork = work;track('view',work.id);
-  if (!stepping) lastFocus = document.activeElement;
-  const stage = $('#viewer-stage'); stage.replaceChildren();
+  if (!viewer.open) {
+    lastFocus = document.activeElement;
+    viewerScope = page === 'work' ? '' : scope;
+    setImmersive(false);
+    setInfo(!landscape.matches);
+  }
+  stage.replaceChildren();
   $('#viewer-title').textContent = work.title; $('#viewer-description').textContent = work.description;
-  $('#viewer-kind').textContent = work.kind === 'panorama' ? '360° 全景作品' : '摄影作品';
+  const series = page === 'work' && portfolio.series.find(s => s.id === work.seriesId);
+  $('#viewer-kind').textContent = series?.title || (work.kind === 'panorama' ? '360° 全景作品' : '摄影作品');
+  viewer.classList.toggle('is-photo', work.kind === 'photo');
   $('#viewer-meta').textContent = [work.location, work.year, work.category].filter(Boolean).join(' / ');
   const credit = $('#viewer-credit'); credit.replaceChildren();
   if (work.demo) { credit.append(document.createTextNode('示例图片 · ' + (work.credit || ''))); for (const [url, label] of [[work.source, ' 查看来源'], [work.licenseUrl, ' 许可协议']]) if (url && /^https:\/\//.test(url)) { const a = el('a', '', label); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; credit.append(a); } }
@@ -101,16 +211,27 @@ async function open(work, stepping = false) {
   }
   if (!$('#viewer-dialog').open) $('#viewer-dialog').showModal(); document.body.style.overflow = 'hidden';
   $('#viewer-page').href = '/work/' + encodeURIComponent(work.id);
-  $('#viewer-previous').disabled = $('#viewer-next').disabled = true;
-  $('#viewer-position').textContent = '';
   neighbors = {};
-  const detailParams = params();if(!detailParams.has('series')&&work.seriesId)detailParams.set('series',work.seriesId);
-  fetchJSON('/api/work/' + encodeURIComponent(work.id) + '?' + detailParams).then(info => {
-    if (ticket !== viewerTicket || !$('#viewer-dialog').open) return;
-    neighbors = info; $('#viewer-position').textContent = info.position ? `${info.position} / ${info.total}` : '';
-    $('#viewer-previous').disabled = !info.previous; $('#viewer-next').disabled = !info.next;
-  }).catch(() => {});
-  if (work.kind === 'photo') { const img = image(work, false); img.loading = 'eager'; img.onerror = () => { stage.replaceChildren(el('p', '', '照片加载失败，请关闭后重试。')); }; stage.append(img); return; }
+  $('#viewer-error').hidden = true;
+  if (info) setNeighbors(info);
+  else requestWork(work.id, true);
+  if (work.kind === 'photo') {
+    const img = prepared || image(work, false);
+    img.loading = 'eager';
+    img.onerror = () => {
+      if (ticket !== viewerTicket || !viewer.open) return;
+      const retry = el('button','image-retry','图片加载失败，点击重试');
+      retry.onclick = () => {
+        const replacement = image(work,false);
+        replacement.loading = 'eager';
+        replacement.onerror = img.onerror;
+        stage.replaceChildren(replacement);
+      };
+      stage.replaceChildren(retry);
+    };
+    stage.append(img);
+    return;
+  }
   const canvas = el('div', 'panorama-player'); stage.append(canvas);
   try {
     let panoConfig;try{panoConfig=await fetchJSON('/api/panorama/'+encodeURIComponent(work.id));}catch{panoConfig={type:'equirectangular',panorama:work.image};}
@@ -124,28 +245,133 @@ async function open(work, stepping = false) {
   } catch { stage.replaceChildren(el('p', '', '全景播放器加载失败，请刷新页面或更换浏览器。')); }
 }
 
-async function navigateWork(direction){if(stepping||!neighbors[direction])return;stepping=true;const id=neighbors[direction],ticket=viewerTicket;$('#viewer-previous').disabled=$('#viewer-next').disabled=true;try{const info=await fetchJSON('/api/work/'+encodeURIComponent(id)+'?'+params());if(ticket===viewerTicket&&$('#viewer-dialog').open)await open(info.work,true);}catch(error){toast(error.message);$('#viewer-previous').disabled=!neighbors.previous;$('#viewer-next').disabled=!neighbors.next;}finally{stepping=false;}}
-$('#viewer-previous').onclick=()=>navigateWork('previous');$('#viewer-next').onclick=()=>navigateWork('next');
-document.addEventListener('keydown',event=>{if(!$('#viewer-dialog').open||$('#share-dialog').open||event.target.closest('input,textarea,select,[contenteditable]'))return;if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();navigateWork(event.key==='ArrowLeft'?'previous':'next');}});
-let swipe, touchCount=0;
-$('#viewer-stage').addEventListener('touchstart',event=>{touchCount=event.touches.length;swipe=touchCount===1&&currentWork?.kind==='photo'?{x:event.touches[0].clientX,y:event.touches[0].clientY}:null;},{passive:true});
-$('#viewer-stage').addEventListener('touchend',event=>{if(!swipe||touchCount!==1||event.touches.length)return;const end=event.changedTouches[0],dx=end.clientX-swipe.x,dy=end.clientY-swipe.y;swipe=null;if(Math.abs(dx)>65&&Math.abs(dx)>Math.abs(dy)*1.5)navigateWork(dx<0?'next':'previous');},{passive:true});
-$('#close-viewer').onclick=()=>$('#viewer-dialog').close();
-$('#viewer-dialog').addEventListener('close',()=>{viewerTicket++;player?.destroy();player=null;document.body.append($('#toast'));$('#toast').hidden=true;$('#viewer-stage').replaceChildren();document.body.style.overflow='';lastFocus?.focus({preventScroll:true});});
-document.addEventListener('fullscreenchange',()=>{if($('#pano-fullscreen'))$('#pano-fullscreen').textContent=document.fullscreenElement?'退出全屏':'全屏';});
-for(const eventName of ['contextmenu','dragstart'])document.addEventListener(eventName,event=>{if(portfolio?.settings.imageGuard!=='on'||!event.target.closest('[data-artwork], .photo-frame, .pano-card, #hero-image, .panorama-player'))return;event.preventDefault();if(eventName==='contextmenu')toast('图片仅供浏览，使用请先取得授权。');});
+const viewer = $('#viewer-dialog'), stage = $('#viewer-stage');
+const landscape = matchMedia('(orientation:landscape) and (max-height:540px)');
+const previous = $('#viewer-previous'), next = $('#viewer-next'), retry = $('#viewer-retry');
+function setNeighbors(info) {
+  neighbors = info;
+  $('#viewer-position').textContent = info.position ? info.position+' / '+info.total : '';
+  previous.disabled = !info.previous;
+  next.disabled = !info.next;
+}
+async function requestWork(id, initial = false, animate = false) {
+  if (viewerRequest?.workId === id) return;
+  viewerRequest?.abort();
+  const request = viewerRequest = new AbortController();
+  request.workId = id;
+  const timeout = setTimeout(() => request.abort(), 12000);
+  const p = page === 'work' ? new URLSearchParams() : params();
+  if (viewerScope) p.set('scope', viewerScope);
+  if (initial) setNeighbors({});
+  $('#viewer-error').hidden = true;
+  viewer.setAttribute('aria-busy','true');
+  try {
+    const response = await fetch('/api/work/'+encodeURIComponent(id)+'?'+p, {signal:request.signal});
+    if (!response.ok) throw Error();
+    const info = await response.json();
+    if (request !== viewerRequest || !viewer.open) return;
+    if (initial) setNeighbors(info);
+    else {
+      // Keep the old frame and its metadata together until the next image is ready.
+      let prepared;
+      if (info.work.kind === 'photo') {
+        prepared = image(info.work,false);
+        prepared.loading = 'eager';
+        await Promise.race([prepared.decode(),new Promise((_,reject)=>{
+          request.signal.addEventListener('abort',reject,{once:true});
+        })]);
+        if (request !== viewerRequest || !viewer.open) return;
+        if (animate) prepared.classList.add('manual-frame');
+      }
+      open(info.work,info,viewerScope,prepared);
+    }
+  } catch {
+    if (request !== viewerRequest || !viewer.open) return;
+    $('#viewer-error').hidden = false;
+    retry.onclick = () => requestWork(id, initial, animate);
+  } finally {
+    clearTimeout(timeout);
+    if (request === viewerRequest) viewerRequest = null;
+    if (!viewerRequest) viewer.removeAttribute('aria-busy');
+  }
+}
+function navigateWork(direction, animate = true) {
+  const id = neighbors[direction];
+  if (id) requestWork(id, false, animate);
+}
+previous.onclick = () => navigateWork('previous');
+next.onclick = () => navigateWork('next');
+function setInfo(show) {
+  $('#viewer-info-panel').hidden = !show;
+  $('#viewer-info').setAttribute('aria-expanded', String(show));
+  if (player) requestAnimationFrame(() => player?.resize());
+}
+function setImmersive(value) {
+  viewer.classList.toggle('immersive',value);
+  if (value) $('#close-viewer').focus({preventScroll:true});
+}
+$('#viewer-info').onclick = () => setInfo($('#viewer-info-panel').hidden);
+landscape.addEventListener('change', () => { if (viewer.open) setInfo(!landscape.matches); });
+stage.addEventListener('click', event => {
+  if (currentWork?.kind === 'photo' && !event.target.closest('button,a') && !(window.visualViewport?.scale > 1.01))
+    setImmersive(!viewer.classList.contains('immersive'));
+});
+// Pannellum consumes Escape on its container. Keep the browser's native
+// Escape handling for full screen and the topmost dialog, including fallback mode.
+stage.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && event.target.closest('.panorama-player')) event.stopPropagation();
+}, true);
+document.addEventListener('keydown', event => {
+  if (!viewer.open || $('#share-dialog').open || event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey ||
+      event.target.closest('.panorama-player,input,textarea,select,[contenteditable]')) return;
+  if (event.key === 'Tab') setImmersive(false);
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault();
+    navigateWork(event.key === 'ArrowLeft' ? 'previous' : 'next', false);
+  }
+});
+const directionName = step => step > 0 ? 'next' : 'previous';
+const resetSwipe = bindPhotoSwipe(stage, () => stage.querySelector(':scope > img'),
+  step => !!neighbors[directionName(step)], step => navigateWork(directionName(step)));
+$('#close-viewer').onclick = () => viewer.close();
+viewer.addEventListener('close', () => {
+  if (viewer.open) return;
+  viewerTicket++;
+  retry.onclick = null;
+  viewerRequest?.abort();
+  viewerRequest = null;
+  viewer.removeAttribute('aria-busy');
+  resetSwipe();
+  player?.destroy();
+  player = null;
+  document.body.append($('#toast'));
+  $('#toast').hidden = true;
+  stage.replaceChildren();
+  document.body.style.overflow = '';
+  lastFocus?.focus({preventScroll:true});
+});
 $('#share-work').onclick=()=>{if(currentWork)openShare(currentWork);};
 init().catch(error=>toast(error.message));
 
 async function mountBrowseFilters(){
   const search=$('#public-search');if(!search)return;
+  const tools=el('div','browse-tools'), directory=$('.series-directory');
+  search.before(tools);
+  tools.append(search);
+  if(directory)tools.append(directory);
   const details=el('details','browse-filters'),summary=el('summary','','筛选与排序');details.append(summary);details.open=!!(place||year||sort);
   const row=el('div','browse-filter-fields');details.append(row);search.after(details);
+  const showCount=()=>{
+    const count=[place,year,sort].filter(Boolean).length;
+    summary.textContent='筛选与排序'+(count?' · '+count:'');
+  };
+  showCount();
+  row.addEventListener('change',showCount);
   let facets;try{facets=await fetchJSON('/api/library-facets?'+new URLSearchParams({kind:page==='panoramas'?'panorama':'photo',...(seriesId?{series:seriesId}:{})}));}catch{details.remove();return;}
   for(const [key,label,values,current]of [['sort','排序',[['','精选排序'],['latest','最新发布']],sort],['location','地点',[['','全部地点'],...facets.locations.map(v=>[v,v])],place],['year','年份',[['','全部年份'],...facets.years.map(v=>[v,v])],year]]){
     if(key==='sort'&&seriesId)continue;
     const field=el('label','',label),select=el('select');select.name=key;for(const [v,t]of values){const option=el('option','',t);option.value=v;select.append(option);}select.value=current;field.append(select);row.append(field);
-    select.onchange=()=>{if(key==='sort')sort=select.value;else if(key==='location')place=select.value;else year=select.value;photoPage=panoPage=1;updateURL();loadLists();};
+    select.onchange=()=>{if(key==='sort')sort=select.value;else if(key==='location')place=select.value;else year=select.value;updateURL();loadLists();};
   }
 }
-window.addEventListener('pagehide',()=>{if(['works','panoramas','series'].includes(page))saveBrowseState(location.pathname+location.search,{photoPage,panoPage,y:scrollY});});
+window.addEventListener('pagehide',()=>{if(['works','panoramas','series'].includes(page))saveBrowseState(location.pathname+location.search,{photoPage:collections.photo.page,panoPage:collections.panorama.page,y:scrollY});});

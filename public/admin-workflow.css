@@ -103,3 +103,61 @@ body:has(.draft-screen[open]) {overflow:hidden}
   .version-details select {max-width:100%}
   #upload-dialog .dialog-actions button {min-width:0;font-size:12px}
 }
+
+/* Keep submit controls outside the scrollport, including when errors wrap. */
+:is(#edit-dialog,#batch-dialog,#upload-dialog) {
+  padding:0; overflow:hidden; max-height:92dvh; overscroll-behavior:contain;
+  --gutter:clamp(16px,4vw,28px)
+}
+#edit-dialog[open], #upload-form, #batch-form {
+  display:flex; flex-direction:column; max-height:calc(92dvh - 2px)
+}
+.dialog-scroll {
+  overflow:auto; min-height:0; overscroll-behavior:contain; scroll-padding-block:16px;
+  padding:var(--gutter) var(--gutter) 12px
+}
+:is(#edit-dialog,#batch-dialog,#upload-dialog) .dialog-actions {
+  position:static; margin:0; padding:12px var(--gutter) max(12px,env(safe-area-inset-bottom));
+  flex:none; flex-wrap:wrap; align-items:center; overflow:auto; max-height:43dvh; overscroll-behavior:contain
+}
+#upload-message { width:100%; margin:0; line-height:1.5; font-size:13px; min-height:0 }
+#upload-message:empty { display:none }
+/* Keep feedback with the action that produced it, even in a long form. */
+:is(.settings-save,.hero-editor-save,#series-form .dialog-actions,#delete-dialog .dialog-actions) { flex-wrap:wrap }
+:is(#work-message,#batch-message,#delete-message,#hero-message,#series-message,#settings-message) {
+  flex:1 0 100%; min-width:0; min-height:0; margin:0; font-size:13px; line-height:1.5;
+  overflow-wrap:anywhere; max-height:18dvh; overflow:auto; white-space:pre-line
+}
+:is(#work-message,#batch-message,#delete-message,#hero-message,#series-message,#settings-message,#trash-message):empty { display:none }
+#trash-message { position:sticky; bottom:0; background:var(--paper); padding-block:8px; overflow-wrap:anywhere }
+#upload-message { overflow-wrap:anywhere }
+#upload-queue { gap:8px; scroll-padding:0 }
+#upload-queue .upload-row { display:block; padding:0; overflow-wrap:anywhere }
+.queue-toggle { display:flex; align-items:center; width:100%; padding:10px; gap:12px; background:none; border:0; text-align:left }
+.queue-toggle img { width:54px; height:46px; object-fit:cover; border-radius:3px }
+.queue-caption { min-width:0; flex:1; font-size:12px; color:var(--muted); line-height:1.5 }
+.queue-name { display:block; color:var(--ink); font-size:14px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.queue-indicator { font-size:12px; color:#36533c; flex:none }
+.queue-hint:not(:empty) { color:#8c491a; display:block }
+.queue-toggle .upload-item-status { margin:2px 0 0; font-size:12px }
+.upload-row .upload-row-content { padding:4px 12px 12px }
+.upload-row .item-actions { width:100%; display:flex; flex-direction:row; justify-content:flex-end; margin-top:8px }
+#upload-summary #queue-issues { font-size:13px; text-decoration:underline; min-height:36px }
+#upload-summary #queue-issues[aria-pressed=true] { color:#904838 }
+#upload-queue .upload-row:has(.upload-error) { border-color:#b77567 }
+#upload-queue .upload-row progress { margin:0 }
+#upload-summary { column-gap:8px }
+#upload-dialog .dialog-actions { gap:6px 10px }
+#upload-summary #jump-queue { font-size:13px }
+@media(max-width:720px) {
+  .queue-toggle { gap:8px; padding:8px }
+  .queue-toggle img { width:42px; height:42px }
+  #upload-dialog .dialog-actions { gap:6px }
+  #upload-dialog .dialog-actions button { padding-inline:8px }
+  #upload-counts { flex:1 1 140px }
+  #upload-total { margin-top:4px }
+}
+@media(max-height:500px) {
+  :is(#edit-dialog,#batch-dialog,#upload-dialog) .dialog-actions {padding-block:6px}
+  :is(#edit-dialog,#batch-dialog) .dialog-actions {row-gap:4px}
+}

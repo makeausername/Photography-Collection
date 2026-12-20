@@ -4,7 +4,7 @@ export function sortable(row,handle,index,move) {
   handle.classList.add('sort-handle');
   handle.title='拖动排序';
   handle.onpointerdown = event=>{
-    if(event.button!==0 || event.target.closest('button,input,textarea,select,a,summary'))return;
+    if(!event.isPrimary || event.button!==0 || event.target.closest('button,input,textarea,select,a,summary'))return;
     const group=row.parentElement;
     if(!group)return;
     const start=event.clientY;
@@ -19,7 +19,10 @@ export function sortable(row,handle,index,move) {
       const hit=document.elementFromPoint(x,y)?.closest('[data-sort-index]');
       target?.classList.remove('move-to');
       target=hit?.parentElement===group && hit!==row ? hit : null;
-      target?.classList.add('move-to');
+      if (target) {
+        target.dataset.dropSide = Number(target.dataset.sortIndex) < index ? 'before' : 'after';
+        target.classList.add('move-to');
+      }
     }
     function tick(){
       const dy=y<90?-10:y>window.innerHeight-70?10:0;
@@ -28,13 +31,15 @@ export function sortable(row,handle,index,move) {
     }
     handle.setPointerCapture(event.pointerId);
     handle.onpointermove=e=>{
+      if(e.pointerId!==event.pointerId)return;
       x=e.clientX;y=e.clientY;
       if(!frame && Math.abs(y-start)<4)return;
       if(!frame){row.classList.add('moving');frame=requestAnimationFrame(tick);}
       point();
     };
     handle.onpointercancel=handle.onlostpointercapture=reset;
-    handle.onpointerup=()=>{
+    handle.onpointerup=e=>{
+      if(e.pointerId!==event.pointerId)return;
       reset();
       if(target && row.isConnected)move(index,Number(target.dataset.sortIndex));
     };

@@ -1,3 +1,4 @@
+import { bindPhotoSwipe } from './photo-gestures.js';
 import { imageSources } from './image-sources.js';
 
 export function mountHero(slides, settings, openWork) {
@@ -62,6 +63,7 @@ export function mountHero(slides, settings, openWork) {
       if (!img.isConnected) { img.classList.remove('is-active'); stage.append(img); }
       // Establish the inserted frame's initial opacity before starting the crossfade.
       void img.offsetWidth;
+      for (const frame of stage.children) frame.classList.toggle('manual-frame',manual);
       img.classList.add('is-active');
       if (previous !== img) previous?.classList.remove('is-active');
       loading = false; index = number; status.textContent = manual ? `第 ${index+1} 张：${slides[index].work.title}` : '';
@@ -83,15 +85,8 @@ export function mountHero(slides, settings, openWork) {
   root.addEventListener('keydown', event => {
     if (slides.length > 1 && ['ArrowLeft','ArrowRight'].includes(event.key)) { event.preventDefault(); go(index+(event.key==='ArrowLeft'?-1:1), true); }
   });
-  let touch;
-  root.addEventListener('touchstart', event => { touch = event.touches.length===1 ? {x:event.touches[0].clientX,y:event.touches[0].clientY} : null; }, {passive:true});
-  root.addEventListener('touchmove', event => { if (event.touches.length!==1) touch=null; }, {passive:true});
-  root.addEventListener('touchcancel', () => { touch=null; });
-  root.addEventListener('touchend', event => {
-    if (!touch || event.touches.length || slides.length<2) return;
-    const end=event.changedTouches[0], dx=end.clientX-touch.x, dy=end.clientY-touch.y; touch=null;
-    if (Math.abs(dx)>55 && Math.abs(dx)>Math.abs(dy)*1.5) go(index+(dx<0?1:-1), true);
-  }, {passive:true});
+  if (slides.length > 1) bindPhotoSwipe(root, () => stage.querySelector('.is-active'),
+    () => true, direction => go(index+direction, true));
   document.addEventListener('visibilitychange', schedule);
   reduced.addEventListener('change', () => { if (reduced.matches) paused=true; schedule(); });
   new IntersectionObserver(entries => { visible=entries[0].isIntersecting && entries[0].intersectionRatio>=0.25; schedule(); }, {threshold:0.25}).observe(root);

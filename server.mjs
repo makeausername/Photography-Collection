@@ -3,7 +3,7 @@ import { mountJournal, journalEntries } from './lib/journal.mjs';
 import { panoramaConfig, panoramaTiles } from './lib/panorama-tiles.mjs';
 import { insights } from './lib/insights.mjs';
 import { resolveHeroSlides, parseHeroSlides, parseHeroPlayback } from './lib/hero.mjs';
-import { libraryPage, queryWorks, publicWork, publicSeries, siteData, workYear } from './lib/library.mjs';
+import { libraryPage, queryWorks, featured, publicWork, publicSeries, siteData, workYear } from './lib/library.mjs';
 import { exportBackup, storageInfo } from './lib/backup.mjs';
 import { openPortfolio } from './lib/database.mjs';
 import { createStorage } from './lib/storage.mjs';
@@ -119,8 +119,16 @@ app.get('/api/library', (req, res) => {
 app.get('/api/work/:id', (req, res) => {
   const work = db.works.find(work => work.id === req.params.id && published(work));
   if (!work) return res.sendStatus(404);
-  const series = publicSeries(db).some(item=>item.id===req.query.series) ? req.query.series : pageSeries(work);
-  const works = queryWorks(db, { ...req.query, series, kind: work.kind });
+  // A list owns its order. Only standalone permalinks infer a series.
+  const { scope, series } = req.query;
+  let works;
+  if (scope === 'featured') works = featured(db, work.kind);
+  else if (scope === 'hero') works = resolveHeroSlides(db).map(slide => ({ id: slide.workId }));
+  else {
+    const selectedSeries = series && publicSeries(db).some(item => item.id === series)
+      ? series : scope === 'library' ? '' : pageSeries(work);
+    works = queryWorks(db, { ...req.query, series: selectedSeries, kind: work.kind });
+  }
   const index = works.findIndex(item => item.id === work.id);
   res.json({ work: publicWork(work), previous: index > 0 ? works[index - 1].id : null, next: index >= 0 && index < works.length - 1 ? works[index + 1].id : null, position: index + 1, total: works.length });
 });

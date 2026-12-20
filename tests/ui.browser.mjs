@@ -1,0 +1,437 @@
+// Optional browser suite: node --test tests/ui.browser.mjs
+// Requires Playwright on NODE_PATH (or installed locally) and Chrome.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import { openPortfolio } from '../lib/database.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const password = randomUUID();
+const port = 45000 + Math.floor(Math.random()*10000);
+const base = 'http://127.0.0.1:'+port;
+
+async function fixture(dir) {
+  await mkdir(path.join(dir,'uploads'));
+  const works = [];
+  for (let n=0; n<10; n++) {
+    const id=randomUUID(), pano=n>=8, width=600, height=pano?300:400;
+    const file = id+'.webp';
+    await sharp({create:{width,height,channels:3,background:{r:n*22,g:80,b:95}}})
+      .webp().toFile(path.join(dir,'uploads',file));
+    works.push({id,kind:pano?'panorama':'photo',title:'影像 '+n,category:'山川湖海',
+      location:n%2?'青海':'川西',seriesId:n%2?'':'travel',year:'2025',status:'published',
+      width,height,image:'/uploads/'+file,preview:'/uploads/'+file,description:'旅行'});
+  }
+  const repo=openPortfolio(dir);
+  try {
+    repo.save({...repo.load(),works,series:[{id:'travel',title:'川西',description:'',status:'published'}]});
+  } finally { repo.close(); }
+}
+
+async function panel(p,name) {
+  if (!await p.isVisible('#studio-tabs')) await p.click('#studio-menu');
+  await p.click('[data-tab="'+name+'-panel"]');
+  await p.waitForSelector('#'+name+'-panel');
+}
+async function focusVisible(p, selector) {
+  await p.focus(selector);
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  const visible=await p.locator(selector).first().evaluate(e=>{
+    const box=e.getBoundingClientRect();
+    return [.15,.5,.85].every(k=>e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height*k)));
+  });
+  assert.ok(visible,selector+' should not be behind the footer');
+}
+async function checkHitArea(p,selector) {
+  const box=await p.locator(selector).first().boundingBox();
+  assert.ok(box && box.width>=44 && box.height>=44,selector+' touch target: '+JSON.stringify(box));
+}
+async function checkNotice(p,selector) {
+  await p.waitForFunction(s=>document.querySelector(s)?.textContent.includes('请稍后重试'),selector);
+  const visible=await p.locator(selector).evaluate(e=>{
+    const r=e.getBoundingClientRect();
+    return r.top>=0 && r.bottom<=innerHeight && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  assert.ok(visible,selector+' must be visible without scrolling');
+}
+async function queueFiles(p,n) {
+  const buffer=await sharp({create:{width:120,height:80,channels:3,background:'navy'}}).jpeg().toBuffer();
+  await p.setInputFiles('#photo-input',Array.from({length:n},(_,i)=>({
+    name:'travel-photo-'+i+'.jpg',mimeType:'image/jpeg',buffer
+  })));
+  await p.waitForSelector('#start-upload:enabled');
+  assert.equal(await p.locator('.queue-toggle').count(),n);
+}
+test('前后台浏览器回归（临时库）',async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'portfolio-browser-'));
+  let server,browser;
+  t.after(async()=>{
+    await browser?.close();
+    if(server && server.exitCode===null && !server.signalCode){
+      const exited=once(server,'exit'); server.kill(); await exited;
+    }
+    await rm(dir,{recursive:true,force:true,maxRetries:3});
+  });
+  await fixture(dir);
+  server=spawn(process.execPath,['server.mjs'],{
+    cwd:path.resolve(import.meta.dirname,'..'),windowsHide:true,
+    env:{...process.env,DATA_DIR:dir,HOST:'127.0.0.1',PORT:String(port),STORAGE_PROVIDER:'local',
+      ADMIN_PASSWORD:password,BACKUP_DIR:'',PUBLIC_BASE_URL:'',TRUST_PROXY:''},
+    stdio:['ignore','pipe','inherit']
+  });
+  await once(server.stdout,'data',{signal:AbortSignal.timeout(15000)});
+  browser=await chromium.launch({channel:'chrome',headless:true});
+  const errors=[];
+  async function page(width,height) {
+    const p=await browser.newPage({viewport:{width,height},hasTouch:width<1000,isMobile:width<1000,locale:'zh-CN'});
+    p.setDefaultTimeout(7000);
+    p.on('pageerror',error=>errors.push(error.message));
+    return p;
+  }
+  await t.test('入口顺序、失败重试、单次请求、缩放与全景键盘隔离',async()=>{
+    const p=await page(390,844);
+    await p.goto(base+'/works');
+    await p.waitForSelector('.photo-open');
+    let calls=0;
+    p.on('request',req=>{if(req.url().includes('/api/work/'))calls++;});
+    await p.route('**/api/work/**',r=>r.fulfill({status:503}),{times:1});
+    await p.locator('.photo-card').first().click();
+    await p.click('#viewer-retry');
+    await p.waitForSelector('#viewer-next:enabled');
+    assert.equal(await p.innerText('#viewer-position'),'1 / 8');
+    await p.keyboard.press('ArrowRight');
+    await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='2 / 8');
+    assert.equal(await p.innerText('#viewer-title'),'影像 1');
+    assert.equal(calls,3);
+    await p.route('**/api/work/**',r=>r.abort(),{times:1});
+    await p.click('#viewer-next');
+    await p.waitForSelector('#viewer-error');
+    assert.equal(await p.innerText('#viewer-title'),'影像 1');
+    await p.click('#viewer-retry');
+    await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='3 / 8');
+    await p.setViewportSize({width:844,height:390});
+    await p.waitForSelector('#viewer-info-panel',{state:'hidden'});
+    assert.ok((await p.locator('#viewer-stage').boundingBox()).height>=300);
+    await p.tap('#viewer-stage');
+    await p.waitForSelector('.immersive');
+    assert.ok(await p.isVisible('#close-viewer'));
+    await p.tap('#viewer-stage');
+    await p.click('#close-viewer');
+    await p.route('**/api/work/**',async route=>{
+      const response=await route.fetch();
+      await new Promise(resolve=>setTimeout(resolve,160));
+      await route.fulfill({response});
+    },{times:1});
+    await p.locator('.photo-card').first().click();
+    await p.click('#close-viewer');
+    await p.locator('.photo-card').nth(1).click();
+    await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='2 / 8');
+    await p.waitForTimeout(220);
+    assert.equal(await p.innerText('#viewer-position'),'2 / 8');
+    await p.goto(base+'/series/travel');
+    await p.waitForSelector('.photo-open');
+    await p.locator('.photo-card').first().click();
+    await p.waitForSelector('#viewer-next:enabled');
+    assert.equal(await p.innerText('#viewer-position'),'1 / 4');
+    await p.goto(base+'/panoramas');
+    await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+    await p.locator('.pano-card').first().click();
+    await p.waitForSelector('#viewer-next:enabled');
+    await p.focus('.panorama-player');
+    const before=calls;
+    await p.keyboard.press('ArrowRight');
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(r)));
+    assert.equal(calls,before);
+    await p.keyboard.press('Escape');
+    await p.waitForSelector('#viewer-dialog',{state:'hidden'});
+    assert.ok(await p.locator('.pano-card').first().evaluate(el=>el===document.activeElement));
+    await p.close();
+  });
+  await t.test('搜索失败禁用旧分页，重试及追加失败不跳页，快速换条件不混入旧卡片',async()=>{
+    const p=await page(390,844);
+    await p.goto(base+'/works');
+    await p.waitForSelector('.photo-open');
+    const search=async text=>{
+      await p.fill('#search-query',text);
+      await p.press('#search-query','Enter');
+    };
+    await p.route('**/api/library?*',r=>r.fulfill({status:503}),{times:1});
+    await search('影像');
+    await p.waitForSelector('#gallery button');
+    assert.equal(await p.locator('.photo-card').count(),0);
+    assert.ok(!await p.isVisible('#gallery-pagination'));
+    assert.ok(await p.isDisabled('#load-more'));
+    assert.equal(await p.innerText('#photo-count'),'');
+    await p.click('#gallery button');
+    await p.waitForSelector('#load-more:enabled');
+    assert.equal(await p.locator('.photo-card').count(),6);
+    await p.route('**/api/library?*',r=>r.abort(),{times:1});
+    await p.click('#load-more');
+    await p.waitForSelector('#load-more:enabled');
+    assert.equal(await p.locator('.photo-card').count(),6);
+    await p.click('#load-more');
+    await p.waitForFunction(()=>document.querySelectorAll('.photo-card').length===8);
+    assert.equal(new Set(await p.locator('.photo-card h3').allTextContents()).size,8);
+    assert.match(await p.innerText('#gallery-progress'),/8 .*8 幅.*全部显示/);
+    const gate=Promise.withResolvers();
+    await p.route('**/api/library?*',async r=>{
+      await gate.promise;
+      await r.continue();
+    },{times:1});
+    await search('青海');
+    await p.waitForSelector('#gallery[aria-busy=true]');
+    assert.equal(await p.locator('.photo-card').count(),0);
+    await search('川西');
+    await p.waitForSelector('.photo-open');
+    gate.resolve();
+    assert.deepEqual(await p.locator('.photo-card h3').allTextContents(),['影像 0','影像 2','影像 4','影像 6']);
+    await p.locator('.photo-card').first().click();
+    await p.waitForSelector('#viewer-next:enabled');
+    assert.equal(await p.innerText('#viewer-position'),'1 / 4');
+    let requests=0;
+    const next=Promise.withResolvers();
+    await p.route('**/api/work/**',async route=>{
+      requests++;
+      await next.promise;
+      await route.continue();
+    });
+    await p.keyboard.press('ArrowRight');
+    await p.keyboard.press('ArrowRight');
+    next.resolve();
+    await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='2 / 4');
+    assert.equal(requests,1);
+    await p.close();
+  });
+  await t.test('分页直达、越界返回、筛选保留与作品详情触控',async()=>{
+    const p=await page(390,844);
+    await p.goto(base+'/works?page=2&q=2025');
+    await p.waitForSelector('#gallery-pagination a');
+    assert.equal(await p.innerText('#gallery-progress'),'第 7–8 幅 / 共 8 幅');
+    assert.equal(await p.locator('.photo-card').count(),2);
+    assert.ok(!await p.isVisible('#load-more'));
+    await p.click('#gallery-pagination a');
+    await p.waitForSelector('.photo-open');
+    assert.equal(await p.inputValue('#search-query'),'2025');
+    await p.click('#load-more');
+    await p.waitForFunction(()=>document.querySelectorAll('.photo-card').length===8);
+    const detail=await p.locator('.photo-card').last().getAttribute('href');
+    await p.goto(base+detail);
+    for(const selector of ['.detail-toolbar a','#detail-share','.work-neighbors a'])await checkHitArea(p,selector);
+    await p.goBack();
+    await p.waitForFunction(()=>document.querySelectorAll('.photo-card').length===8);
+    await p.goto(base+'/about');
+    await checkHitArea(p,'.page-breadcrumb a');
+    await p.goto(base+'/panoramas?page=99');
+    await p.waitForSelector('#pano-pagination a');
+    assert.equal(await p.innerText('#pano-pagination a'),'返回第一页');
+    await p.click('#pano-pagination a');
+    await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+    assert.equal(await p.locator('.pano-card').count(),2);
+    await p.close();
+  });
+  await t.test('系列中照片和全景独立重试，不重置另一栏',async()=>{
+    const p=await page(390,844);
+    await p.route('**/api/library?kind=panorama*',r=>r.fulfill({status:503}),{times:1});
+    await p.goto(base+'/series/travel');
+    await p.waitForSelector('#pano-gallery button');
+    await p.waitForSelector('.photo-open');
+    const first=await p.locator('.photo-card').first().elementHandle();
+    await p.click('#pano-gallery button');
+    await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+    assert.ok(await first.evaluate(el=>el.isConnected));
+    await p.close();
+  });
+  await t.test('减少动态效果时停止轮播，分享和大图依次关闭',async()=>{
+    const p=await page(390,844);
+    await p.emulateMedia({reducedMotion:'reduce'});
+    await p.goto(base+'/');
+    await p.waitForSelector('#hero-toggle[aria-label="播放轮播"]');
+    assert.equal(await p.locator('#hero-image img').first().evaluate(img=>getComputedStyle(img).transitionDuration),'0s');
+    await p.click('#hero-caption');
+    await p.waitForSelector('#viewer-next:enabled');
+    await p.click('#share-work');
+    await p.waitForSelector('#share-dialog[open]');
+    await p.keyboard.press('Escape');
+    await p.waitForSelector('#share-dialog',{state:'hidden'});
+    assert.ok(await p.isVisible('#viewer-dialog'));
+    await p.keyboard.press('Escape');
+    await p.waitForSelector('#viewer-dialog',{state:'hidden'});
+    await p.close();
+  });
+  await t.test('暂停续传和重试只处理异常项，恢复显示后才允许提交新照片',async()=>{
+    const p=await page(390,844);
+    await p.goto(base+'/admin');
+    await p.fill('#login-password',password);
+    await p.click('#login-button');
+    await p.waitForSelector('#dashboard');
+    await panel(p,'work');
+    await p.click('#new-work');
+    await queueFiles(p,2);
+    await p.selectOption('#upload-category',{index:1});
+    const attempts=[];
+    await p.route('**/api/works',route=>{
+      attempts.push(route.request().postDataBuffer().toString('latin1').match(/filename="([^"]+)"/)?.[1]);
+      return route.fulfill({status:attempts.length===1?401:503,json:{error:'请稍后重试'}});
+    });
+    await p.click('#start-upload');
+    await p.waitForSelector('#queue-issues:visible');
+    assert.match(await p.innerText('#upload-counts'),/暂停 2/);
+    const buffer=await sharp({create:{width:120,height:80,channels:3,background:'teal'}}).jpeg().toBuffer();
+    await p.setInputFiles('#photo-input',{name:'pending.jpg',mimeType:'image/jpeg',buffer});
+    await p.waitForSelector('#start-upload:enabled');
+    await p.click('#queue-issues');
+    await p.getByText('继续上传（2）',{exact:true}).click();
+    await p.waitForSelector('#queue-issues:visible');
+    assert.equal(await p.locator('.upload-row:visible').count(),2);
+    assert.ok(await p.isDisabled('#start-upload'));
+    await p.getByText('重试失败项（2）',{exact:true}).click();
+    await p.waitForSelector('#queue-issues:visible');
+    assert.deepEqual(attempts,[0,0,1,0,1].map(n=>'travel-photo-'+n+'.jpg'));
+    assert.ok(!await p.isVisible('#start-upload'));
+    await p.click('#queue-issues');
+    await p.click('#start-upload');
+    await p.waitForSelector('#queue-issues:visible');
+    assert.equal(attempts.length,6);
+    assert.equal(attempts.at(-1),'pending.jpg');
+    await p.close();
+  });
+  await t.test('手机端封面和系列保存失败时提示可见，随记版本控件可点按',async()=>{
+    const p=await page(390,844);
+    await p.goto(base+'/admin');
+    await p.fill('#login-password',password);
+    await p.click('#login-button');
+    await p.waitForSelector('#dashboard');
+    const fail=route=>route.fulfill({status:503,json:{error:'保存失败，请稍后重试。'}});
+    await panel(p,'featured');
+    await p.route('**/api/hero',fail);
+    await p.click('.hero-editor-save .primary');
+    await checkNotice(p,'#hero-message');
+    await panel(p,'journal');
+    await p.click('#journal-new');
+    await checkHitArea(p,'.version-details summary');
+    await panel(p,'series');
+    await p.fill('#series-form [name=title]','新系列');
+    await p.route('**/api/series*',fail);
+    await p.click('#series-form .dialog-actions .primary');
+    await checkNotice(p,'#series-message');
+    assert.equal(await p.inputValue('#series-form [name=title]'),'新系列');
+    await p.close();
+  });
+  for (const [width,height] of [[320,568],[390,844],[768,1024],[1440,900]]) {
+    await t.test(width+'px · 首图、栏目恢复、表单焦点及批量上传',async()=>{
+      const p=await page(width,height);
+      try {
+        await p.goto(base+'/works');
+        await p.waitForSelector('.photo-open');
+        assert.ok((await p.locator('.photo-card').first().boundingBox()).y<450);
+        await p.goto(base+'/admin');
+        await p.fill('#login-password',password);
+        await p.click('#login-button');
+        await p.waitForSelector('#dashboard');
+        if (width<1000) await checkHitArea(p,'.admin-header a:last-child');
+        await panel(p,'settings');
+        await focusVisible(p,'[name=homeIntro]');
+        const failSave=route=>route.fulfill({status:503,json:{error:'保存失败，请稍后重试。'}});
+        await p.route('**/api/settings',failSave,{times:1});
+        await p.click('#settings-form .settings-save button.primary');
+        await checkNotice(p,'#settings-message');
+        await panel(p,'work');
+        await p.click('#filter-toggle');
+        await p.selectOption('#filter-kind','photo');
+        await p.fill('#work-search','川西');
+        await p.reload();
+        await p.waitForSelector('#work-panel');
+        assert.equal(await p.inputValue('#filter-kind'),'photo');
+        assert.equal(await p.inputValue('#work-search'),'川西');
+        assert.equal(await p.locator('#admin-works article').count(),4);
+        if(width<1000) await checkHitArea(p,'.usage-link');
+        await p.locator('.usage-link').first().click();
+        await p.waitForSelector('#work-details');
+        await p.keyboard.press('Escape');
+        await p.locator('.admin-card-actions button').first().click();
+        const workTitle='#work-form [name=title]';
+        const original=await p.inputValue(workTitle);
+        await p.fill(workTitle,'未保存的标题');
+        await p.route('**/api/works/*',failSave,{times:1});
+        await p.click('#save-work');
+        await checkNotice(p,'#work-message');
+        assert.equal(await p.inputValue(workTitle),'未保存的标题');
+        await p.fill(workTitle,original);
+        await focusVisible(p,'#work-form [name=description]');
+        await p.click('#save-work');
+        await p.waitForSelector('#edit-dialog',{state:'hidden'});
+        await p.locator('#admin-works input[type=checkbox]').first().check();
+        await p.click('#batch-edit');
+        await p.check('#batch-form [name=changeLocation]');
+        await focusVisible(p,'#batch-form [name=location]');
+        await p.route('**/api/works/batch',failSave,{times:1});
+        await p.click('#batch-form .primary');
+        await checkNotice(p,'#batch-message');
+        await p.uncheck('#batch-form [name=changeLocation]');
+        p.once('dialog',dialog=>dialog.accept());
+        await p.keyboard.press('Escape');
+        await p.click('#clear-selection');
+        await p.click('#new-work');
+        const count=width===320?100:width===768?50:width===1440?8:2;
+        await queueFiles(p,count);
+        await p.click('#jump-queue');
+        assert.ok((await p.locator('.upload-row').first().boundingBox()).height<110);
+        await p.locator('.queue-toggle').first().click();
+        await p.locator('.upload-row input').first().fill('自定标题');
+        await focusVisible(p,'.upload-row input');
+        await p.locator('.queue-toggle').first().click();
+        await p.locator('.queue-toggle').first().click();
+        assert.equal(await p.locator('.upload-row input').first().inputValue(),'自定标题');
+        assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth===innerWidth &&
+          [...document.querySelectorAll('#upload-dialog,.dialog-scroll')].every(el=>el.scrollWidth<=el.clientWidth+1)));
+        if(width===390) {
+          await p.selectOption('#upload-category',{index:1});
+          const title=p.locator('.upload-row input').first();
+          await title.fill('   ');
+          await p.locator('.queue-toggle').first().click();
+          await p.click('#start-upload');
+          assert.ok(await title.isVisible());
+          await title.fill('自定标题');
+          await p.click('#start-upload');
+          await p.waitForSelector('#queue-issues:visible');
+          await p.click('#queue-issues');
+          assert.equal(await p.locator('.upload-row:visible').count(),1);
+          assert.match(await p.innerText('#upload-counts'),/成功 1 · 失败 1/);
+          assert.ok(await p.getByText('仍要另存一份',{exact:true}).isVisible());
+          await p.click('#queue-issues');
+          assert.equal(await p.locator('.upload-row:visible').count(),2);
+          const buffer=await sharp({create:{width:120,height:80,channels:3,background:'teal'}}).jpeg().toBuffer();
+          await p.setInputFiles('#photo-input',{name:'new.jpg',mimeType:'image/jpeg',buffer});
+          await p.waitForSelector('#start-upload:enabled');
+          await p.click('#queue-issues');
+          assert.equal(await p.locator('.upload-row:visible').count(),1);
+          assert.ok(!await p.isVisible('#start-upload'));
+          assert.ok(await p.isDisabled('#start-upload'));
+          let posts=0;
+          await p.route('**/api/works',r=>{posts++;return failSave(r);});
+          await p.evaluate(()=>document.querySelector('#upload-form').requestSubmit());
+          await p.press('.upload-row:visible input:first-of-type >> nth=0','Enter');
+          assert.equal(await p.innerText('#upload-counts'),'共 3 张 · 成功 1 · 失败 1 · 等待 1');
+          await p.click('#queue-issues');
+          await p.waitForSelector('#start-upload:enabled');
+          assert.equal(posts,0);
+          await p.click('#start-upload');
+          await p.waitForFunction(()=>document.querySelector('#upload-counts').textContent.includes('失败 2'));
+          assert.equal(posts,1);
+          await p.click('#queue-issues');
+          await p.getByText('重试失败项（1）',{exact:true}).click();
+          await p.waitForSelector('#queue-issues:visible');
+          assert.equal(posts,2);
+        }
+      } finally {await p.close();}
+    });
+  }
+  assert.deepEqual(errors,[]);
+});

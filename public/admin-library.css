@@ -121,7 +121,7 @@ body:has(.photo-picker[open]) {overflow:hidden}
   #new-work {flex:1}
   #work-count {font-size:12px}
   #work-panel .storage-actions {margin:0;gap:7px;flex-wrap:nowrap;display:flex;width:auto}
-  #work-panel .toolbar button {width:auto;padding:7px 12px;font-size:13px;min-height:42px}
+  #work-panel .toolbar button {width:auto;padding:7px 12px;font-size:13px;min-height:44px}
   .library-tools {display:grid;grid-template-columns:1fr auto auto;gap:8px}
   .library-tools input {grid-column:span 2;min-width:0}
   .library-tools select {width:100%;min-width:0}
@@ -172,4 +172,29 @@ body:has(.photo-picker[open]) {overflow:hidden}
   .photo-picker {overflow:auto}
   .picker-scroll {flex:none;overflow:visible}
   .photo-picker footer {position:sticky;bottom:0}
+}
+
+.work-tags .usage-link { border:0; background:none; padding:2px 4px; color:#405b47; font-size:12px; text-decoration:underline; text-underline-offset:3px }
+.admin-card-body .work-tags { align-items:center; margin-top:4px }
+.work-tags span { font-size:11px }
+.move-to[data-drop-side="before"] { box-shadow:inset 0 4px #416443 }
+.move-to[data-drop-side="after"] { box-shadow:inset 0 -4px #416443 }
+.admin-body :is(input,textarea,select,button,summary,a) { scroll-margin-block:10px }
+html:has(.admin-body) { scroll-behavior:auto; scroll-padding-block:82px var(--bottom-space,100px) }
+.admin-body .settings-save { padding-bottom:max(12px,env(safe-area-inset-bottom)) }
+@media(pointer:coarse) {
+  .admin-body :is(#dashboard,dialog) :is(input:not([type="checkbox"],[type="radio"]),textarea,select) { font-size:16px }
+  .admin-body :is(.dialog-heading,.admin-card-actions,.item-actions,.hero-editor,.series-order-row) button,
+  #upload-summary :is(#jump-queue,#queue-issues), .admin-body :is(.library-tools button,.journal-editor-actions button) { min-height:44px }
+  .admin-body :is(.dialog-heading,.hero-editor) button { min-width:44px }
+  .admin-body .card-select { min-width:44px; min-height:44px; display:grid; place-items:center }
+  .admin-body :is(summary,.admin-header a,.text-link,.usage-link,#logout,#studio-menu,#view-grid,#view-list,#new-work,#open-trash),
+  .admin-body :is(.entry-info,.version-details,.journal-block-top,.item-fields,.series-tools,.feature-save,.dialog-actions,
+    .period-options,.live-proof,.admin-tabs,.hero-editor) button, .admin-body button.quiet {
+    min-height:44px; min-width:44px; touch-action:manipulation
+  }
+  .admin-body summary { padding-block:10px }
+  .admin-body :is(.admin-header a,.text-link) { display:inline-flex; align-items:center }
+  .admin-body .series-order-row button { min-width:44px }
+  .admin-body .admin-header { padding-top:max(10px,env(safe-area-inset-top)) }
 }

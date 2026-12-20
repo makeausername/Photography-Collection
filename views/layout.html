@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"><meta name="theme-color" content="#f5f3ee">
   <meta name="description" content="{{description}}">
   <title>{{title}}</title>
   {{shareMeta}}
@@ -26,7 +26,7 @@
       {{filing}}
     </div>
   </footer>
-  <dialog id="viewer-dialog" class="viewer-dialog"><div class="viewer-top"><span id="viewer-kind">摄影作品</span><div class="viewer-actions"><button id="share-work" class="share-trigger">↗ 分享作品</button><button id="close-viewer" class="icon-button" aria-label="关闭作品">×</button></div></div><nav class="viewer-navigation" aria-label="连续浏览"><button id="viewer-previous" aria-label="上一幅作品">←</button><span id="viewer-position" role="status"></span><a id="viewer-page" href="/works">作品详情 ↗</a><button id="viewer-next" aria-label="下一幅作品">→</button></nav><div id="viewer-stage" class="viewer-stage"></div><div class="viewer-bottom"><div><h2 id="viewer-title"></h2><p id="viewer-description"></p><p id="viewer-protection" class="viewer-protection"></p><p id="viewer-credit" class="credit"></p></div><span id="viewer-meta"></span></div></dialog>
+  <dialog id="viewer-dialog" class="viewer-dialog" aria-labelledby="viewer-title"><div class="viewer-top"><span id="viewer-kind">摄影作品</span><div class="viewer-actions"><button id="viewer-info" aria-expanded="true" aria-controls="viewer-info-panel">信息</button><button id="share-work" class="share-trigger">↗ 分享作品</button><button id="close-viewer" class="icon-button" aria-label="关闭作品">×</button></div></div><nav class="viewer-navigation" aria-label="连续浏览"><button id="viewer-previous" aria-label="上一幅作品">←</button><span id="viewer-position" role="status"></span><a id="viewer-page" href="/works">作品详情 ↗</a><button id="viewer-next" aria-label="下一幅作品">→</button></nav><div id="viewer-error" role="status" hidden><span>暂时无法切换作品</span> <button id="viewer-retry">重试</button></div><div id="viewer-stage" class="viewer-stage"></div><div id="viewer-info-panel" class="viewer-bottom"><div><h2 id="viewer-title"></h2><p id="viewer-description"></p><p id="viewer-protection" class="viewer-protection"></p><p id="viewer-credit" class="credit"></p></div><span id="viewer-meta"></span></div></dialog>
   <dialog id="share-dialog" class="share-dialog" aria-labelledby="share-heading">
     <div class="share-header"><h2 id="share-heading">分享作品</h2><button id="close-share" class="share-close" aria-label="关闭分享">×</button></div>
     <p id="share-title" class="share-work-title"></p>

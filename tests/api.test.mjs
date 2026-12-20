@@ -320,6 +320,31 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     assert.equal((await request('/api/works/batch','PATCH',{ids:[ids[0],ids[1],pano.id],changes:{seriesId:series.id}})).status,200);
     assert.equal((await request('/api/library?series='+series.id).then(r=>r.json())).total,2);
     const seriesHTML=await request('/series/'+series.id).then(r=>r.text());assert.ok(seriesHTML.includes('&lt;script&gt;no&lt;/script&gt;'));assert.equal((seriesHTML.match(/<h1\b/g)||[]).length,1);assert.ok(seriesHTML.includes('/work/'+ids[0]));
+    // The same image can belong to several, differently ordered, public lists.
+    const neighborsFor=async (id,query)=>request('/api/work/'+id+'?'+query).then(r=>r.json());
+    for(const query of ['q='+encodeURIComponent('分页作品'),'sort=latest&category='+encodeURIComponent('云海雾景'),'location='+encodeURIComponent('川西')]){
+      const list=await request('/api/library?'+query).then(r=>r.json());
+      const rows=[...list.works];
+      if(list.pages>1) rows.push(...(await request('/api/library?'+query+'&page=2').then(r=>r.json())).works);
+      for(const [index,row] of rows.entries()){
+        const result=await neighborsFor(row.id,'scope=library&'+query);
+        assert.equal(result.total,list.total);
+        assert.equal(result.position,index+1);
+        assert.equal(result.previous,rows[index-1]?.id??null);
+        assert.equal(result.next,rows[index+1]?.id??null);
+      }
+    }
+    const feature=await neighborsFor(ids[0],'scope=featured');
+    assert.deepEqual([feature.total,feature.next],[ids.length,ids[1]]);
+    const {heroSlides}=await request('/api/site').then(r=>r.json());
+    const slide=await neighborsFor(heroSlides[0].work.id,'scope=hero');
+    assert.equal(slide.next,heroSlides[1]?.work.id??null);
+    assert.equal(slide.total,heroSlides.length);
+    const direct=await neighborsFor(ids[0],'');
+    assert.equal(direct.total,2);
+    const scoped=await neighborsFor(ids[0],'scope=library&series='+series.id);
+    assert.equal(scoped.total,2);
+    assert.equal(scoped.previous,ids[1]);
     const neighbors=await request('/api/work/'+ids[0]+'?series='+series.id).then(r=>r.json());assert.equal(neighbors.total,2);assert.equal(neighbors.previous,ids[1]);
     const settings=(await request('/api/admin/portfolio').then(r=>r.json())).settings;
     assert.equal((await request('/api/settings','PUT',{...settings,email:'test@example.com',vcgUrl:'https://www.vcg.com/example',tuchongUrl:'https://tuchong.com/example',wechat:''})).status,200);
