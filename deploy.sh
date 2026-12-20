@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Run from a trusted source checkout on a dedicated Ubuntu/Debian host.
+# Run from a trusted source checkout on an Ubuntu/Debian host.
 set -Eeuo pipefail
 umask 077
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 STATE="$ROOT/.deployment"
 ACTION=${1:-install}
 if [[ "$ACTION" == --help || "$ACTION" == -h ]]; then
-  printf '%s\n' '用法：sudo bash deploy.sh [install|update|verify|status|logs|stop|start]' '首次安装只需输入域名。证书、管理员密码、SQLite 和备份自动初始化。' '要求：独立 Ubuntu 22.04/24.04 或 Debian 12/13；域名已解析；公网 TCP 80/443 可达。'
+  printf '%s\n' '用法：sudo bash deploy.sh [install|update|verify|status|logs|stop|start|uninstall] [--shared|--standalone]' '首次安装只需输入域名。证书、管理员密码、SQLite 和备份自动初始化。' '要求：Ubuntu 22.04/24.04 或 Debian 12/13；域名已解析；公网 TCP 80/443 可达。'
   exit 0
 fi
 die(){ printf '未完成：%s\n' "$*" >&2; exit 1; }
-[[ "$ACTION" =~ ^(install|update|verify|status|logs|stop|start)$ ]] || die '未知操作，请运行 bash deploy.sh --help。'
+[[ "$ACTION" =~ ^(install|update|verify|status|logs|stop|start|uninstall)$ ]] || die '未知操作，请运行 bash deploy.sh --help。'
 [[ $(uname -s) == Linux ]] || die '此脚本应在 Ubuntu / Debian 服务器上运行。'
 [[ $EUID == 0 ]] || die '请使用 sudo bash deploy.sh。'
 [[ "$ROOT" != *$'\n'* && "$ROOT" != *'$'* && "$ROOT" != *'`'* && "$ROOT" != *'"'* && "$ROOT" != *'\'* ]] || die '安装目录不能包含换行、美元符号、反引号、双引号或反斜线。'
@@ -27,6 +27,21 @@ export KOSMO_DEPLOY_LOCK_HELD="$STATE/deploy.lock"
 if [[ "$ACTION" == update && ${KOSMO_SOURCE_READY:-} != 1 ]]; then
   exec bash "$ROOT/update.sh"
 fi
+SITE_ID=portfolio
+SITE_COMPOSE_FN=dc
+SITE_ORIGIN=''
+GATEWAY_DIR="$ROOT/deploy/site-gateway"
+. "$GATEWAY_DIR/mode.sh"
+fresh=no
+if [[ "$ACTION" == install ]]; then fresh=yes; fi
+case "${2:-}" in
+  --shared|--standalone) KOSMO_SITE_CHOICE="${2#--}" ;;
+  '') ;;
+  *) die '请使用 --shared 或 --standalone。' ;;
+esac
+gateway_mode "$STATE/site-mode" "$STATE/deploy.env" "${KOSMO_SITE_CHOICE:-}" "$fresh"
+printf '部署方式：%s\n' "$SITE_MODE"
+
 trap 'printf "部署在第 %s 行停止，未宣告成功。已生成的数据和凭据会保留，可排除问题后重试。\n" "$LINENO" >&2' ERR
 
 validate_domain(){
@@ -56,6 +71,9 @@ if [[ -f "$STATE/compose.override.yaml" ]]; then
   [[ ! -L "$STATE/compose.override.yaml" ]] || die '私密 Compose 配置不能是符号链接。'
   chmod 600 "$STATE/compose.override.yaml"
   COMPOSE+=(-f "$STATE/compose.override.yaml")
+fi
+if [[ "$SITE_MODE" == shared ]]; then
+  COMPOSE+=(-f "$ROOT/deploy/compose.shared.yaml")
 fi
 dc(){ "${COMPOSE[@]}" "$@"; }
 docker_local(){ docker --context default "$@"; }
@@ -94,18 +112,24 @@ EOF
   if ! command -v curl >/dev/null || ! command -v ss >/dev/null || ! command -v openssl >/dev/null; then
     apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl iproute2 openssl
   fi
+  if [[ "$SITE_MODE" == shared ]] && ! command -v python3 >/dev/null; then
+    apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y python3
+  fi
   systemctl enable --now docker
 }
 
 check_project(){
-  local container workdir
+  local container workdir expected="$ROOT/deploy/compose.yaml"
+  if [[ -f "$STATE/compose.override.yaml" ]]; then expected+=",$STATE/compose.override.yaml"; fi
+  if [[ "$SITE_MODE" == shared ]]; then expected+=",$ROOT/deploy/compose.shared.yaml"; fi
   while read -r container; do
     [[ -n "$container" ]] || continue
     workdir=$(docker_local inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container")
-    [[ "$workdir" == "$ROOT/deploy/compose.yaml" || "$workdir" == "$ROOT/deploy/compose.yaml,$STATE/compose.override.yaml" ]] || die '发现另一目录的 kosmoyonder 部署，未修改。请回到原目录操作。'
+    [[ "$workdir" == "$expected" || ( "$SITE_MODE" == standalone && "$workdir" == "$ROOT/deploy/compose.yaml" ) || ( "$SITE_MODE" == shared && "$workdir" == "$ROOT/deploy/compose.yaml,$ROOT/deploy/compose.shared.yaml" ) ]] || die '发现另一目录的 kosmoyonder 部署，未修改。请回到原目录操作。'
   done < <(docker_local ps -aq --filter label=com.docker.compose.project=kosmoyonder)
 }
 check_ports(){
+  if [[ "$SITE_MODE" == shared ]]; then gateway_call prepare; return; fi
   local container ports
   while read -r container; do
     [[ -n "$container" ]] || continue
@@ -144,14 +168,20 @@ verify_https(){
 }
 
 case "$ACTION" in
-  status|logs|stop|start|verify)
+  status|logs|stop|start|verify|uninstall)
     command -v docker >/dev/null || die 'Docker 尚未安装。'
     check_project
     case "$ACTION" in
-      status) dc ps;;
+      status) dc ps; gateway_call status;;
+      uninstall)
+        read -r -p '输入 STOP 解绑并停止本站，保留照片、数据库与备份：' answer
+        [[ "$answer" == STOP ]] || exit 0
+        gateway_call remove
+        dc down
+        ;;
       logs) dc logs --tail=100 portfolio caddy;;
       stop) dc stop;;
-      start) check_ports; dc up -d --wait --wait-timeout 180 portfolio caddy; verify_https;;
+      start) check_ports; dc up -d --wait --wait-timeout 180 portfolio caddy; gateway_call apply; verify_https;;
       verify) verify_https;;
     esac
     exit 0;;
@@ -173,4 +203,5 @@ dc stop portfolio
 dc run --rm --no-deps initialize
 dc run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 dc up -d --wait --wait-timeout 180 portfolio caddy
+gateway_call apply
 verify_https

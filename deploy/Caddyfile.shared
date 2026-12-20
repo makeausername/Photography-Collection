@@ -1,0 +1,12 @@
+:8080 {
+    encode zstd gzip
+    header X-Kosmo-Instance {$DEPLOYMENT_ID}
+    request_body {
+        max_size 210MiB
+    }
+    reverse_proxy portfolio:4173 {
+        header_up X-Forwarded-For {http.request.header.X-Site-Client}
+        header_up X-Forwarded-Proto https
+        header_up -X-Site-Client
+    }
+}
