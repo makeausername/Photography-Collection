@@ -1,0 +1,6 @@
+services:
+  caddy:
+    volumes:
+      - ./Caddyfile.cloudflare:/etc/caddy/Caddyfile:ro
+      - ./site-gateway/cloudflare.caddy:/etc/caddy/cloudflare.caddy:ro
+      - ../.deployment/origin:/etc/caddy/origin:ro

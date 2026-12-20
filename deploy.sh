@@ -6,7 +6,7 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 STATE="$ROOT/.deployment"
 ACTION=${1:-install}
 if [[ "$ACTION" == --help || "$ACTION" == -h ]]; then
-  printf '%s\n' '用法：sudo bash deploy.sh [install|update|verify|status|logs|stop|start|uninstall] [--shared|--standalone]' '首次安装只需输入域名。证书、管理员密码、SQLite 和备份自动初始化。' '要求：Ubuntu 22.04/24.04 或 Debian 12/13；域名已解析；公网 TCP 80/443 可达。'
+  printf '%s\n' '用法：sudo bash deploy.sh [install|update|verify|status|logs|stop|start|uninstall] [--shared|--standalone] [--direct|--cloudflare]' '默认域名直连并自动申请 HTTPS，Cloudflare 模式另需源站证书。' '要求：Ubuntu 22.04/24.04 或 Debian 12/13；域名已解析；公网 TCP 80/443 可达。'
   exit 0
 fi
 die(){ printf '未完成：%s\n' "$*" >&2; exit 1; }
@@ -29,18 +29,21 @@ if [[ "$ACTION" == update && ${KOSMO_SOURCE_READY:-} != 1 ]]; then
 fi
 SITE_ID=portfolio
 SITE_COMPOSE_FN=dc
-SITE_ORIGIN=''
 GATEWAY_DIR="$ROOT/deploy/site-gateway"
 . "$GATEWAY_DIR/mode.sh"
 fresh=no
 if [[ "$ACTION" == install ]]; then fresh=yes; fi
-case "${2:-}" in
-  --shared|--standalone) KOSMO_SITE_CHOICE="${2#--}" ;;
-  '') ;;
-  *) die '请使用 --shared 或 --standalone。' ;;
-esac
+if (( $# )); then shift; fi
+for option in "$@"; do
+  case "$option" in
+    --shared|--standalone) export KOSMO_SITE_CHOICE="${option#--}" ;;
+    --direct|--cloudflare) export KOSMO_ACCESS_CHOICE="${option#--}" ;;
+    *) echo '支持 --shared / --standalone 与 --direct / --cloudflare。' >&2; exit 1 ;;
+  esac
+done
 gateway_mode "$STATE/site-mode" "$STATE/deploy.env" "${KOSMO_SITE_CHOICE:-}" "$fresh"
-printf '部署方式：%s\n' "$SITE_MODE"
+gateway_access "$STATE/site-access" "$STATE/deploy.env" direct "$STATE/origin" "${KOSMO_ACCESS_CHOICE:-}" "$fresh"
+printf '部署方式：%s，访问方式：%s\n' "$SITE_MODE" "$SITE_ACCESS"
 
 trap 'printf "部署在第 %s 行停止，未宣告成功。已生成的数据和凭据会保留，可排除问题后重试。\n" "$LINENO" >&2' ERR
 
@@ -72,9 +75,13 @@ if [[ -f "$STATE/compose.override.yaml" ]]; then
   chmod 600 "$STATE/compose.override.yaml"
   COMPOSE+=(-f "$STATE/compose.override.yaml")
 fi
+site_overlay=''
 if [[ "$SITE_MODE" == shared ]]; then
-  COMPOSE+=(-f "$ROOT/deploy/compose.shared.yaml")
+  site_overlay="$ROOT/deploy/compose.shared.yaml"
+elif [[ "$SITE_ACCESS" == cloudflare ]]; then
+  site_overlay="$ROOT/deploy/compose.cloudflare.yaml"
 fi
+if [[ -n "$site_overlay" ]]; then COMPOSE+=(-f "$site_overlay"); fi
 dc(){ "${COMPOSE[@]}" "$@"; }
 docker_local(){ docker --context default "$@"; }
 
@@ -121,14 +128,18 @@ EOF
 check_project(){
   local container workdir expected="$ROOT/deploy/compose.yaml"
   if [[ -f "$STATE/compose.override.yaml" ]]; then expected+=",$STATE/compose.override.yaml"; fi
-  if [[ "$SITE_MODE" == shared ]]; then expected+=",$ROOT/deploy/compose.shared.yaml"; fi
+  local base="$ROOT/deploy/compose.yaml"
+  if [[ -n "$site_overlay" ]]; then expected+=",$site_overlay"; base+=",$site_overlay"; fi
   while read -r container; do
     [[ -n "$container" ]] || continue
     workdir=$(docker_local inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$container")
-    [[ "$workdir" == "$expected" || ( "$SITE_MODE" == standalone && "$workdir" == "$ROOT/deploy/compose.yaml" ) || ( "$SITE_MODE" == shared && "$workdir" == "$ROOT/deploy/compose.yaml,$ROOT/deploy/compose.shared.yaml" ) ]] || die '发现另一目录的 kosmoyonder 部署，未修改。请回到原目录操作。'
+    [[ "$workdir" == "$expected" || "$workdir" == "$base" ]] || die '发现另一目录的 kosmoyonder 部署，未修改。请回到原目录操作。'
   done < <(docker_local ps -aq --filter label=com.docker.compose.project=kosmoyonder)
 }
 check_ports(){
+  if [[ "$SITE_ACCESS" == cloudflare ]]; then
+    bash "$ROOT/scripts/portfolio-origin.sh" "$SITE_ORIGIN" "$DOMAIN"
+  fi
   if [[ "$SITE_MODE" == shared ]]; then gateway_call prepare; return; fi
   local container ports
   while read -r container; do
@@ -152,7 +163,8 @@ verify_https(){
   local attempt headers="$STATE/https-check.headers" local_ok=false public_ok=false
   printf '等待可信 HTTPS 证书和网站响应（最多约 5 分钟）…\n'
   for attempt in $(seq 1 30); do
-    if curl --noproxy '*' --fail --silent --show-error --connect-timeout 3 --max-time 6 --resolve "$DOMAIN:443:127.0.0.1" -D "$headers" -o /dev/null "https://$DOMAIN/api/site" 2>/dev/null && grep -qi "^X-Kosmo-Instance: $DEPLOYMENT_ID" "$headers"; then
+    # Cloudflare-only origins deliberately reject direct loopback requests.
+    if [[ "$SITE_ACCESS" == cloudflare ]] || { curl --noproxy '*' --fail --silent --show-error --connect-timeout 3 --max-time 6 --resolve "$DOMAIN:443:127.0.0.1" -D "$headers" -o /dev/null "https://$DOMAIN/api/site" 2>/dev/null && grep -qi "^X-Kosmo-Instance: $DEPLOYMENT_ID" "$headers"; }; then
       local_ok=true
       if curl --noproxy '*' --fail --silent --show-error --connect-timeout 3 --max-time 6 -D "$headers" -o /dev/null "https://$DOMAIN/api/site" 2>/dev/null && grep -qi "^X-Kosmo-Instance: $DEPLOYMENT_ID" "$headers"; then public_ok=true; break; fi
     fi
