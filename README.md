@@ -4,6 +4,8 @@
 
 **GitHub 一键部署：** 新服务器无需上传压缩包，安装器会自动克隆本仓库，再配置 HTTPS、续期、SQLite、随机管理员密码和每日备份，并生成私密部署资料。以后执行 `sudo bash /opt/kosmoyonder/deploy.sh update` 自动拉取 main 并部署。首次安装命令见 [一键部署说明](一键部署.md)。
 
+从本地源码首次安装可运行 `sudo bash deploy.sh install --shared` 与逐光天气共用网关，或使用 `--standalone` 独占端口。详见[多站点接入与维护](deploy/site-gateway/README.md)。
+
 ## 功能
 
 - 普通照片展示、分类筛选、全屏查看。

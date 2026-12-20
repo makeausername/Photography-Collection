@@ -1,0 +1,13 @@
+services:
+  caddy:
+    ports: !reset []
+    volumes: !override
+      - ./Caddyfile.shared:/etc/caddy/Caddyfile:ro
+    networks:
+      default: {}
+      gateway:
+        aliases: [gw-portfolio]
+networks:
+  gateway:
+    name: site-gw-portfolio
+    external: true
