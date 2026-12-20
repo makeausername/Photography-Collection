@@ -1,0 +1,14 @@
+import /etc/caddy/cloudflare.caddy
+
+{$DOMAIN} {
+    tls /etc/caddy/origin/origin.pem /etc/caddy/origin/origin.key
+    import cloudflare_only
+    encode zstd gzip
+    header X-Kosmo-Instance {$DEPLOYMENT_ID}
+    request_body {
+        max_size 210MiB
+    }
+    reverse_proxy portfolio:4173 {
+        header_up X-Forwarded-For {client_ip}
+    }
+}

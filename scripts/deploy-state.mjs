@@ -44,7 +44,7 @@ export function deploymentReport(state,credential,source){
 - 数据库：SQLite，文件 .deployment/data/portfolio.sqlite；无独立数据库用户名或密码，不开放数据库端口。
 - 作品文件与登录资料：.deployment/data/（密码仅保存加盐哈希）。
 - 定时备份：.deployment/backups/；首次安装默认每天北京时间 03:00，保留 7 份。后续以后台保存的计划为准。
-- 证书和 ACME 账户：.deployment/caddy-data/；Caddy 自动申请、续期并将 HTTP 跳转 HTTPS，无需另设续期 cron。
+- 访问方式记录在 .deployment/site-access。直连时 Caddy 自动申请并续期公网证书。独立直连的 ACME 账户保存在 .deployment/caddy-data/，Cloudflare 模式需自行维护 .deployment/origin/ 下的源站证书。
 - 部署环境：.deployment/deploy.env；初始凭据：.deployment/credentials.json；本资料：.deployment/部署资料.md。
 - 上述资料目录不进入 Git、不进入镜像构建上下文，不由网站提供下载；请用 SSH / SFTP 下载本文件到自己的设备。
 - 图片默认保存在本地。OSS 需要真实 Bucket、域名和授权配置，不会自动创建或购买云资源。
@@ -91,7 +91,7 @@ sudo bash deploy.sh update
 
 首次安装不导入演示照片。请上传自己的作品，填写邮箱、小红书及图库主页，并确认域名对应的备案信息后填写。已知 ICP 编号为沪ICP备2025140939号-1，本脚本不会自动将它挂到未经核对的新域名。
 
-请在手机网络检查图片、全景、微信分享与后台上传，并下载一份备份验证。HTTPS 检查由本服务器执行，不能替代独立网络验收。保持域名解析和 80/443 可达，证书才能自动续期。
+请在手机网络检查图片、全景、微信分享与后台上传，并下载一份备份验证。HTTPS 检查由本服务器执行，不能替代独立网络验收。直连模式下请保持域名解析和 80/443 可达，以便证书自动续期。
 `;
 }
 export function initializeDeployment({directory,domain,instanceId,source,now=Date.now()}){

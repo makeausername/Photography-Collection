@@ -8,15 +8,16 @@
 
 | 操作 | 逐光天气 | 光屿摄影作品集 |
 | --- | --- | --- |
-| 首次共享安装 | `sudo bash scripts/install.sh --shared` | `sudo bash deploy.sh install --shared` |
-| 首次独立安装 | `sudo bash scripts/install.sh --standalone` | `sudo bash deploy.sh install --standalone` |
+| 首次共享安装 | `sudo bash scripts/install.sh --shared --direct` | `sudo bash deploy.sh install --shared --direct` |
+| 首次独立安装 | `sudo bash scripts/install.sh --standalone --direct` | `sudo bash deploy.sh install --standalone --direct` |
 | 查看状态 | `sudo bash scripts/status.sh` | `sudo bash deploy.sh status` |
 | 更新 | `sudo bash scripts/update.sh` | `sudo bash deploy.sh update` |
 | 移除本站 | `sudo bash scripts/uninstall.sh` | `sudo bash deploy.sh uninstall` |
 
 - 共享模式下两个项目都内置同一份网关工具，首个项目自动初始化 `/opt/site-gateway`，后续项目只注册自己的域名。每个站点保留一个不发布端口的内部 HTTP 代理，负责网站自己的 API 路由、请求限制等规则。每个站点有专用接入网络，数据库不加入。公共网关不挂载 Docker 套接字。
-- 逐光天气使用 Cloudflare 橙云代理、严格 TLS 和对应域名的源站证书。公共网关限制请求来源，站内代理保留 API 路由、客户端 IP 和后台禁缓存规则。内置的 Cloudflare 地址清单在 `config/cloudflare.caddy`。地址变更时应核对并更新两个地址列表，校验后重载。
-- 摄影集首次安装使用直接解析，公共网关通过 ACME 办理证书。保留 210 MiB 请求上限、实例标识和原有的数据库及图片路径。建议为两个站点使用各自的证书，避免域名覆盖重叠。
+- 新安装默认使用域名直连（`--direct`）。两个域名可以指向同一个公网 IPv4。仅在服务器 IPv6 可达时添加 AAAA 记录。确保 TCP 80/443 可达，Caddy 通过 ACME 自动申请并续期公开证书。共享网关的证书保存在 `/opt/site-gateway/data`，独立部署沿用站点自身的 Caddy 数据卷。
+- 每个域名可单独将 `--direct` 换成 `--cloudflare`。开启橙云、Full (strict) 并为后台和 API 绕过缓存。准备仅覆盖本站的源站 PEM 证书和无密码私钥。逐光天气保留原导入向导，摄影集按提示输入服务器文件路径。代理模式只允许 Cloudflare 回源。使用的源站证书需自行管理到期与更换。避免使用覆盖其他直连域名的通配证书。
+- 访问方式随站点保存在逐光天气 `.env.production.access` 和摄影集 `.deployment/site-access`，请连同站点数据一起备份。未记录访问方式的旧站按原配置识别，逐光天气沿用 Cloudflare，摄影集沿用直连。重复安装与升级不会静默切换。保留逐光天气的 API 路由和后台禁缓存、摄影集的 210 MiB 请求上限及实例检查。
 - 首次交互安装可直接选择 1 独立或 2 共享。自动化调用请显式指定模式，非交互式未指定时保持原独立行为。模式分别保存在 `.env.production.mode` 和 `.deployment/site-mode`。没有模式记录但已有配置的旧实例保持独立模式，切换参数不会迁移或接管运行中的网站。
 - 使用原有安装目录执行更新。自动更新会从各自的 Git 远端获取代码，确认远端已经包含网关版本后再用。逐光天气恢复安装使用 `sudo bash scripts/resume-install.sh`。不要在共享模式下单独使用基础 Compose 配置启动站点。
 - 移除操作要求输入 STOP。摄影集保留数据。逐光天气如需保留数据，第二次确认直接回车。只有明确输入 DELETE_DATA 才删除本站数据卷。两者均保留公共网关、其他站点和外部接入网络。只停止摄影集时保持路由，重新启动时自动恢复。

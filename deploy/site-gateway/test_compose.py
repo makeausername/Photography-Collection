@@ -29,6 +29,14 @@ base = ["--env-file", "deploy/env.production.template", "-f", "docker-compose.pr
 shared = config(base + ["-f", "deploy/compose.shared.yaml"])
 gateway.check_compose(shared, name)
 standalone = config(base)
+if not weather:
+    cloud = config(base + ["-f", "deploy/compose.cloudflare.yaml"])
+    caddy = cloud["services"]["caddy"]
+    mounts = {m["target"]: m for m in caddy["volumes"]}
+    assert Path(mounts["/etc/caddy/Caddyfile"]["source"]).name == "Caddyfile.cloudflare"
+    assert mounts["/etc/caddy/origin"]["read_only"] and mounts["/etc/caddy/cloudflare.caddy"]["read_only"]
+    assert caddy["ports"] == standalone["services"]["caddy"]["ports"]
+    assert "/data" in mounts and "/config" in mounts
 edge = config(["-f", "deploy/site-gateway/compose.yaml"])
 for service in (standalone["services"]["caddy"], edge["services"]["edge"]):
     assert {int(p["published"]) for p in service["ports"]} == {80, 443}
