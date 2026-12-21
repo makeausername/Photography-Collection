@@ -72,3 +72,14 @@ test('首次备份、未配置、旧目标与当前异地副本明确区分',()=
   data.records[0].offsite=data.offsite;
   assert.equal(backupSummary(data).remoteStatus,'最近一份已同步');
 });
+
+test('仅服务器留存时按实际可用副本统计，损坏时提示',()=>{
+  const data={settings:{enabled:true},lastSuccess:'2026-01-01',records:[{bytes:16}]};
+  assert.equal(backupSummary(data).warning,false);
+  data.records.push({bytes:8,localIssue:'文件大小异常'},{bytes:16,localIssue:'文件不可用'});
+  const health=backupSummary(data);
+  assert.equal(health.warning,true);
+  assert.equal(health.invalid,2);
+  assert.equal(health.localCount,1);
+  assert.equal(health.localBytes,16);
+});

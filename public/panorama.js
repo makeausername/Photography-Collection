@@ -1,6 +1,6 @@
-import { readMedia, tileStream } from './panorama-stream.js';
+import { readMedia, tileStream, unavailable } from './panorama-stream.js';
 
-export function mountPanorama(stage, work, poster, initialConfig, onReady, preloaded) {
+export function mountPanorama(stage, work, poster, initialConfig, onReady, bases) {
   const life = new AbortController();
   const on = (node, event, fn, opts={}) => node.addEventListener(event, fn, {...opts,signal:life.signal});
   const node = (tag, cls, label='') => {
@@ -95,7 +95,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, prelo
     instance=null;
     canvas.replaceChildren();
   }
-  async function load(simple=false){
+  async function load(simple=false, refresh=false){
     stop();
     const ticket=generation;
     let degraded=false;
@@ -104,7 +104,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, prelo
       hint.hidden=true;
       status.classList.add('detail-warning');
       status.hidden=false;
-      status.replaceChildren(node('span','','部分高清细节未加载'),button('重试',()=>load()),
+      status.replaceChildren(node('span','','部分高清细节未加载'),button('重试',()=>load(false,true)),
         button('关闭',()=>{status.hidden=true;}));
     }
     status.classList.remove('detail-warning');
@@ -115,35 +115,74 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, prelo
     actions.forEach(b=>b.disabled=true);
     controls.hidden=false;
     status.hidden=false;
-    status.replaceChildren(node('span','','正在加载全景…'));
+    const progress=node('span','',simple?'正在切换至普通模式…':'正在加载全景…');
+    status.replaceChildren(progress);
     canvas.tabIndex=0;
     request=new AbortController();
-    function failed(){
+    let multi=false;
+    function failed(error){
       if(ticket!==generation)return;
+      // A transient network failure must not strand the visitor on a poster.
+      // A withdrawn / replaced work must not be replayed from memory.
+      const denied=unavailable(error);
+      if(multi && !simple && !denied){
+        load(true);
+        return;
+      }
       stop();
       ready=false;
-      poster.hidden=false;
+      poster.hidden=denied;
       hint.hidden=true;
       actions.forEach(b=>b.disabled=true);
       controls.hidden=status.hidden=false;
       status.classList.remove('detail-warning');
-      status.replaceChildren(node('span','',simple?'交互全景不可用，已保留平面预览':'全景未能完整加载'),
-        button('重新加载',()=>load()));
-      if(!simple)status.append(button('普通模式',()=>load(true)));
+      status.replaceChildren(node('span','',denied?'作品已变更或不可用':simple?'交互全景不可用，已保留平面预览':'全景未能完整加载'),
+        button('重新加载',()=>load(false,true)));
+      if(!simple && !denied)status.append(button('普通模式',()=>load(true)));
     }
     timer=setTimeout(failed,30000);
     try {
       let config;
-      if(simple) config={type:'equirectangular',panorama:work.preview};
-      else config=initialConfig || await readMedia('/api/panorama/'+encodeURIComponent(work.id),
+      let posterFrame;
+      if(simple){
+        // A protected card is already decoded on most visits. Reuse it as a
+        // sphere rather than issuing another image request on a slow network.
+        if(poster instanceof HTMLCanvasElement){
+          try{poster.getContext('2d').getImageData(0,0,1,1);posterFrame=poster;}catch{}
+        }else if(poster.naturalWidth){
+          const frame=node('canvas','');
+          frame.width=poster.naturalWidth;
+          frame.height=poster.naturalHeight;
+          const ctx=frame.getContext('2d');
+          ctx.drawImage(poster,0,0);
+          try{ctx.getImageData(0,0,1,1);posterFrame=frame;}catch{}
+        }
+        if(!posterFrame){
+          // A late or unavailable card should not start an uncancellable XHR.
+          const blob=await readMedia(work.preview,request.signal,r=>r.blob(),{timeout:4500,retries:0});
+          if(ticket!==generation)return;
+          posterFrame=new Image();
+          posterFrame.src=URL.createObjectURL(blob);
+          try{await posterFrame.decode();}
+          finally{URL.revokeObjectURL(posterFrame.src);}
+        }
+        config={type:'equirectangular',panorama:work.preview};
+      }else config=(!refresh && initialConfig) || await readMedia('/api/panorama/'+encodeURIComponent(work.id),
         request.signal,response=>response.json());
       if(ticket!==generation)return;
       if(config.multiRes){
+        multi=true;
+        clearTimeout(timer);
+        timer=setTimeout(failed,9000);
+        progress.textContent='正在准备六面全景…';
+        const preloaded=await bases.get(work.id,config.baseRevision,request.signal);
+        if(ticket!==generation)return;
         stream=tileStream({preloaded,signal:request.signal,onBaseError:failed,
+          onProgress(count){if(ticket===generation)progress.textContent='全景基础画面 · '+count+' / 6';},
           onDetailError(){if(!degraded){degraded=true;detailWarning();}}});
         stream.pause(paused);
       }
-      instance=window.pannellum.viewer(canvas,{...config, scheduleTiles:stream?.schedule, autoLoad:true,showControls:false,
+      instance=window.pannellum.viewer(canvas,{...config, posterFrame, scheduleTiles:stream?.schedule, autoLoad:true,showControls:false,
         yaw,pitch,hfov,minHfov:40,maxHfov:120,mouseZoom:true,doubleClickZoom:false,
         backgroundColor:[1/255,2/255,3/255],compass:false});
       instance.on('error',()=>queueMicrotask(failed));
@@ -158,12 +197,19 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, prelo
           if(ticket!==generation)return;
           canvas.style.pointerEvents='';
           ready=true;
-          onReady?.();
+          if(!simple)onReady?.();
           const surface=instance.getRenderer()?.getCanvas();
           if(surface)surface.addEventListener('webglcontextlost',failed,{once:true,signal:request.signal});
           poster.hidden=status.hidden=true;
           actions.forEach(b=>b.disabled=false);
           hint.hidden=false;
+          if(simple){
+            hint.hidden=true;
+            status.classList.add('detail-warning');
+            status.hidden=false;
+            status.replaceChildren(node('span','','普通模式'),button('恢复高清',()=>load(false,true)),
+              button('关闭',()=>{status.hidden=true;}));
+          }
           detailWarning();
           fade=setTimeout(()=>{hint.hidden=true;},3200);
         });
@@ -171,7 +217,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, prelo
       // A multires renderer may initialize synchronously inside viewer().
       if(instance.isLoaded())checkFrame();
       else instance.on('load',checkFrame);
-    }catch{failed();}
+    }catch(error){failed(error);}
   }
   load();
   return {resize,get ready(){return ready;},pause(value){paused=value;stream?.pause(value);},destroy(){

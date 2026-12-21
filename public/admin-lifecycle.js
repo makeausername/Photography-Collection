@@ -68,8 +68,14 @@ function renderBackups(state){
     showPlan(planBase);
   }
   for(const control of form.elements)control.disabled=state.running;
+  // Server-only plans retain every copy. A second, independently validated
+  // retention count would prevent changing the plan without an OSS target.
+  form.elements.keepLocal.closest('label').hidden=!state.offsite;
+  form.elements.keepLocal.disabled=state.running || !state.offsite;
   $('#run-auto-backup').disabled=state.running;$('#run-auto-backup').textContent=state.running?'备份进行中…':'立即备份';
-  $('#backup-destination').textContent='本地：'+state.destination+(state.offsite?' · 异地：'+state.offsite.bucket:' · 尚未配置异地备份');
+  const capacity=state.volume?' · 所在分区可用 '+formatBytes(state.volume.free)+' / 总容量 '+formatBytes(state.volume.total):' · 暂无法读取分区容量';
+  $('#backup-destination').textContent='服务器备份目录 '+state.destination+capacity+
+    (state.offsite?' · 异地副本 '+state.offsite.bucket:'');
   $('#auto-backup-status').replaceChildren(node('p','最近完成：'+date(state.lastSuccess)),node('p',state.settings.enabled?'下次备份：'+date(state.nextRun)+'（北京时间）':'自动备份已关闭，可随时手动备份。'));
   $('#backup-warning').hidden=!state.lastError;$('#backup-warning').textContent=state.lastError || '';
   if(state.lastError)$('#auto-backup-status').append(node('p',state.lastError,'form-message'));
@@ -78,13 +84,14 @@ function renderBackups(state){
     const row=node('div',undefined,'backup-history-row');
     const meta=node('div'),where=item.localRemoved?'仅异地':item.offsite?'本地 + 异地':'本地';
     meta.append(node('strong',date(item.createdAt)),node('small',(item.mode==='references'?'轻量':'完整')+' · '+where+' · '+formatBytes(item.bytes)));
+    if(item.localIssue)meta.append(node('small',item.localIssue+'，请检查备份目录','admin-alert'));
     const checksum=node('details'),summary=node('summary','校验与恢复');
     checksum.append(summary,node('code',item.sha256),node('p',item.mode==='references'?'恢复需要保留云端图片。':'含图片，可独立恢复。','field-help'));
     row.append(meta);
-    if(!item.localRemoved){
+    if(!item.localRemoved && !item.localIssue){
       const link=node('a','下载备份 ↓','text-link');
       link.setAttribute('aria-label','下载备份 '+date(item.createdAt));link.href='/api/admin/backups/'+encodeURIComponent(item.name)+'/download';row.append(link);
-    }else row.append(node('span','请从异地取回','field-help'));
+    }else row.append(node('span',item.offsite?'请从异地取回':'备份不可用','field-help'));
     row.append(checksum);history.append(row);
   }
   if(!state.records.length)history.append(node('p','还没有备份记录。','field-help'));
@@ -154,7 +161,7 @@ export function mountLifecycle(next){
     if(planSaving||run.disabled)return;
     const fields=form.elements;
     const payload={editVersion:planVersion,enabled:fields.enabled.value==='on',hour:Number(fields.hour.value),
-      keep:Number(fields.keep.value),keepLocal:Number(fields.keepLocal.value),mode:fields.mode.value};
+      keep:Number(fields.keep.value),keepLocal:Number(fields.keepLocal.disabled?fields.keep.value:fields.keepLocal.value),mode:fields.mode.value};
     planSaving=true;run.disabled=true;
     // Ignore any pending poll that started before this save.
     ++backupRequest;clearTimeout(poll);

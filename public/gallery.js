@@ -1,7 +1,7 @@
 import { acceptsEnquiries } from './contact.js';
-import { readMedia, preloadBases } from './panorama-stream.js';
+import { readMedia, baseCache } from './panorama-stream.js';
 import { mountPanorama } from './panorama.js';
-import { bindPhotoSwipe } from './photo-gestures.js';
+import { bindPhotoSwipe, bindPhotoPan } from './photo-gestures.js';
 import { track } from './insights.js';
 import { loadBrowseState, saveBrowseState } from './browse-state.js';
 import { mountHero } from './hero.js';
@@ -214,11 +214,12 @@ for (const [kind,list] of Object.entries(collections)) {
 }
 function open(work, info = null, scope = page === 'home' ? 'featured' : 'library', prepared = null) {
   resetSwipe();
+  resetPan();
   viewerRequest?.abort();
   viewerRequest = null;
   const ticket = ++viewerTicket;
   player?.destroy(); player = null;
-  const preloaded=adjacent?.take(work.id,info?.revision);
+  bases.stopExcept(work.id);
   clearPosters();
   currentWork = work;track('view',work.id);
   if (!viewer.open) {
@@ -265,7 +266,7 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
     }
     function displayPhoto(img){
       img.loading='eager';
-      img.onload=()=>{preview?.remove();sizePhoto();};
+      img.onload=()=>{if(ticket===viewerTicket){preview?.remove();sizePhoto();}};
       img.onerror=()=>{
         if(ticket!==viewerTicket || !viewer.open)return;
         const retry=el('button','image-retry','图片加载失败，点击重试');
@@ -281,7 +282,7 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
   const poster=prepared || cardPoster(work.id) || image(work);
   player=mountPanorama(stage,work,poster,info?.panorama,()=>{
     if(ticket===viewerTicket)warmPosters();
-  },preloaded);
+  },bases);
 }
 
 // Reuse decoded, protected pixels. Don't request the no-store card again.
@@ -301,18 +302,20 @@ function cardPoster(id){
 
 // Only adjacent small previews, only while this viewer is open. Navigation
 // still checks publication and scope on the server before showing a frame.
-let adjacent;
+const bases=baseCache();
+let warmTimer;
 const posters=new Map();
 function clearPosters(){
-  adjacent?.stop();
-  adjacent=null;
+  clearTimeout(warmTimer);
   for(const poster of posters.values())poster.removeAttribute('src');
   posters.clear();
 }
 function warmPosters(){
   if(!viewer.open || viewerRequest || currentWork.kind!=='panorama' || navigator.connection?.saveData)return;
   if(neighbors.preload?.length && !navigator.connection?.effectiveType?.includes('2g')){
-    adjacent??=preloadBases(neighbors.preload);
+    clearTimeout(warmTimer);
+    const items=neighbors.preload;
+    warmTimer=setTimeout(()=>bases.warm(items),350);
   }
   for(const id of [neighbors.next,neighbors.previous]){
     if(!id || posters.has(id) || cardSource(id)?.naturalWidth)continue;
@@ -352,7 +355,11 @@ async function requestWork(id, initial = false, animate = false) {
   request.workId = id;
   const pano=currentWork.kind==='panorama';
   busy.hidden=initial;
-  if(!initial){adjacent?.stop();player?.pause(true);}
+  if(!initial){
+    clearTimeout(warmTimer);
+    bases.stopExcept(id);
+    player?.pause(true);
+  }
   const timeout = setTimeout(() => request.abort(), pano?16500:12000);
   const p = page === 'work' ? new URLSearchParams() : params();
   if (viewerScope) p.set('scope', viewerScope);
@@ -457,6 +464,7 @@ document.addEventListener('keydown', event => {
   }
 });
 const directionName = step => step > 0 ? 'next' : 'previous';
+const resetPan=bindPhotoPan(stage,()=>currentWork?.kind==='photo');
 const resetSwipe = bindPhotoSwipe(stage, () => !stage.classList.contains('photo-zoomed') && stage.querySelector(':scope > img:not(.pano-poster)'),
   step => !!neighbors[directionName(step)], step => navigateWork(directionName(step)));
 $('#close-viewer').onclick = () => viewer.close();
@@ -468,7 +476,9 @@ viewer.addEventListener('close', () => {
   viewerRequest = null;
   viewer.removeAttribute('aria-busy');
   resetSwipe();
+  resetPan();
   clearPosters();
+  bases.clear();
   player?.destroy();
   player = null;
   document.body.append($('#toast'));

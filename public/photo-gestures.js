@@ -64,3 +64,53 @@ export function bindPhotoSwipe(surface, getImage, canMove, move) {
   }, true);
   return reset;
 }
+
+// Touch uses the native scroll container (including inertia and pinch). Mouse
+// and pen require explicit panning. A drag must never become a tap on release.
+export function bindPhotoPan(surface,isPhoto){
+  let drag,skipClick=false;
+  const zoomed=()=>surface.classList.contains('photo-zoomed');
+  function reset(){
+    const id=drag?.id;
+    drag=null;
+    surface.classList.remove('is-panning');
+    if(id!=null && surface.hasPointerCapture(id))surface.releasePointerCapture(id);
+  }
+  surface.addEventListener('pointerdown',e=>{
+    if(!e.isPrimary){skipClick=true;reset();return;}
+    reset();
+    skipClick=false;
+    if(!isPhoto() || e.button!==0 || e.target.closest('button,a'))return;
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:surface.scrollLeft,top:surface.scrollTop,
+      manual:zoomed() && e.pointerType!=='touch'};
+    if(drag.manual)surface.setPointerCapture(e.pointerId);
+  });
+  surface.addEventListener('dragstart',e=>{if(drag?.manual)e.preventDefault();});
+  function pan(e){
+    if(!drag || e.pointerId!==drag.id)return;
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if(!skipClick && Math.hypot(dx,dy)<6)return;
+    skipClick=true;
+    if(!drag.manual || !zoomed())return;
+    surface.classList.add('is-panning');
+    surface.scrollLeft=drag.left-dx;
+    surface.scrollTop=drag.top-dy;
+  }
+  surface.addEventListener('pointermove',pan);
+  surface.addEventListener('pointerup',e=>{
+    if(e.pointerId!==drag?.id)return;
+    pan(e);
+    reset();
+  });
+  for(const type of ['pointercancel','lostpointercapture']){
+    surface.addEventListener(type,e=>{if(e.pointerId===drag?.id){skipClick=true;reset();}});
+  }
+  surface.addEventListener('click',e=>{
+    if(skipClick && e.detail && !e.target.closest('button,a')){
+      skipClick=false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  },true);
+  return reset;
+}

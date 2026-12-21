@@ -41,13 +41,20 @@ export function batchRows(works,portfolio,container){
   const limit=6;
   let matches=works;
   const count=()=>{status.textContent=matches.length+' 幅 · 已修改 '+rows.size+' 幅';};
-  const render=()=>{
+  const render=(locate=true)=>{
     const offset=Number(group.value)||0;
     list.replaceChildren(...matches.slice(offset,offset+limit).map(makeRow));
     if(!matches.length)list.textContent='没有符合条件的作品。';
     count();
+    // The tools stick to the scrollport. Anchor the first result itself,
+    // without moving the page behind the dialog or stealing search focus.
+    if(locate && container.getClientRects().length){
+      const viewport=container.closest('.dialog-scroll');
+      const top=viewport.getBoundingClientRect().top;
+      viewport.scrollTop+=list.getBoundingClientRect().top-top-tools.offsetHeight-10;
+    }
   };
-  function filter(){
+  function filter(locate=true){
     const q=search.value.trim().toLowerCase();
     const changed=modified.getAttribute('aria-pressed')==='true';
     matches=works.filter(w=>{
@@ -60,18 +67,18 @@ export function batchRows(works,portfolio,container){
       group.append(new Option('第 '+(i+1)+'–'+Math.min(matches.length,i+limit)+' 幅',String(i)));
     }
     group.hidden=matches.length<=limit;
-    render();
+    render(locate);
   }
-  search.oninput=filter;
+  search.oninput=()=>filter();
   search.onkeydown=event=>{if(event.key==='Enter')event.preventDefault();};
-  group.onchange=render;
+  group.onchange=()=>render();
   modified.onclick=()=>{
     modified.setAttribute('aria-pressed',String(modified.getAttribute('aria-pressed')!=='true'));
     filter();
   };
   tools.hidden=works.length<=limit;
   container.replaceChildren(tools,list);
-  filter();
+  filter(false);
   return rows;
 
   function makeRow(work){

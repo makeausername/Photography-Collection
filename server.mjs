@@ -143,12 +143,11 @@ app.get('/api/work/:id', (req, res) => {
   if(work.kind==='panorama'){
     // Opaque revisions guard session-only preloads across replacement and
     // protection changes. Only include neighbours in this published scope.
-    const revision=w=>editVersion([w.image,w.demo,w.panoramaMode,protectionSettings(db.settings)]);
-    info.panorama=panoramaConfig(work);
-    info.revision=revision(work);
+    info.panorama=viewerConfig(work);
+    info.revision=panoramaRevision(work);
     info.preload=[next,previous].filter(Boolean).flatMap(id=>{
       const item=db.works.find(w=>w.id===id && published(w) && w.kind==='panorama');
-      return item && panoramaConfig(item).multiRes?[{id,revision:revision(item)}]:[];
+      return item && panoramaConfig(item).multiRes?[{id,revision:panoramaRevision(item)}]:[];
     });
   }
   res.json(info);
@@ -192,15 +191,15 @@ app.get('/api/admin/backup', admin, async (req, res) => {
 const backups=await automaticBackups({dataDir,directory:process.env.BACKUP_DIR || undefined,snapshot:()=>db,storage,offsite:await offsiteBackup(),
   acquire:manual=>{if(exporting||maintenance||activeWrites>(manual?1:0))return false;exporting=true;return true;},release:()=>{exporting=false;}});
 const backupView=state=>({...state,editVersion:editVersion(state.settings)});
-app.get('/api/admin/backups',admin,(req,res)=>res.json(backupView(backups.status())));
+app.get('/api/admin/backups',admin,async(req,res)=>res.json(backupView(await backups.inspect())));
 app.put('/api/admin/backups',admin,async(req,res)=>{
   const state=backups.status();
   if(!checkEdit(res,state.settings,req.body?.editVersion,backupView(state)))return;
-  try{res.json(backupView(await backups.configure(req.body)));}
+  try{await backups.configure(req.body);res.json(backupView(await backups.inspect()));}
   catch(error){res.status(400).json({error:error.message});}
 });
 app.post('/api/admin/backups/run',admin,(req,res)=>{if(!backups.start(true))return res.status(409).json({error:'正在保存或备份，请稍后重试'});res.status(202).json({ok:true});});
-app.get('/api/admin/backups/:name/download',admin,async(req,res)=>{try{res.set('Cache-Control','private, no-store');res.download(await backups.file(req.params.name));}catch{try{const stream=await backups.remote(req.params.name);res.attachment(req.params.name);stream.on('error',()=>res.destroy());stream.pipe(res);}catch{res.status(404).json({error:'备份文件暂时无法读取，请检查异地存储配置'});}}});
+app.get('/api/admin/backups/:name/download',admin,async(req,res)=>{try{res.set('Cache-Control','private, no-store');res.download(await backups.file(req.params.name));}catch{try{const stream=await backups.remote(req.params.name);res.attachment(req.params.name);stream.on('error',()=>res.destroy());stream.pipe(res);}catch{res.status(404).json({error:'备份文件暂时无法读取，请检查备份目录或存储配置'});}}});
 // Only admin responses carry edit versions. Hash the committed record, not
 // its list position, so unrelated uploads and restarts do not invalidate it.
 const editVersion = record => createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -547,10 +546,39 @@ function tileStatus(req,res){
 }
 app.get('/api/admin/tiles/:id',admin,tileStatus);
 app.post('/api/admin/tiles/:id',admin,tileStatus);
+function panoramaRevision(work){
+  return editVersion([work.image,work.demo,work.panoramaMode,protectionSettings(db.settings)]);
+}
+function viewerConfig(work){
+  const config=panoramaConfig(work);
+  if(config.multiRes)config.baseRevision=panoramaRevision(work);
+  return config;
+}
+// One round trip for the six protected 512px faces. WebP's RIFF lengths delimit
+// the frames. Never include originals, unpublished works or stale watermarks.
+app.get('/panorama/:id/base',async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  const lookup=()=>db.works.find(w=>w.id===req.params.id&&w.kind==='panorama'&&published(w));
+  const work=lookup();
+  if(!work||!panoramaConfig(work).multiRes)return res.sendStatus(404);
+  const revision=panoramaRevision(work);
+  if(req.query.v!==revision)return res.sendStatus(409);
+  const settings=protectionSettings(db.settings);
+  const needed=()=>!res.destroyed&&!res.writableEnded;
+  try{
+    const faces=await Promise.all([...'frlbud'].map(face=>
+      tileImage(work,settings,{level:1,face,x:0,y:0,needed})));
+    if(!needed())return;
+    const latest=lookup();
+    if(!latest||panoramaRevision(latest)!==revision)return res.sendStatus(404);
+    if(faces.some(face=>!face))return res.sendStatus(503);
+    res.type('application/octet-stream').send(Buffer.concat(faces));
+  }catch{if(needed())res.sendStatus(503);}
+});
 app.get('/api/panorama/:id',(req,res)=>{
  const work=db.works.find(w=>w.id===req.params.id&&w.kind==='panorama'&&published(w));
  if(!work)return res.sendStatus(404);
- res.json(panoramaConfig(work));
+ res.json(viewerConfig(work));
  // Existing portfolios may predate tiling. Complete their unseen base faces too.
  precompute(work);
 });

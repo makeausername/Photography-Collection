@@ -14,16 +14,17 @@ export function formatBytes(value){
 export const dateText=value=>value?new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'暂无';
 export function backupSummary(data) {
   const records=data.records||[];
-  const local=records.filter(item=>!item.localRemoved);
+  const local=records.filter(item=>!item.localRemoved && !item.localIssue);
+  const invalid=records.filter(item=>item.localIssue).length;
   const remote=records.filter(item=>item.offsite);
   const enabled=data.settings.enabled;
   const synced=!!data.offsite && !!records[0]?.offsite &&
     ['region','bucket','prefix'].every(key=>data.offsite[key]===records[0].offsite[key]);
   const remoteStatus=!data.offsite?'未配置':synced?'最近一份已同步':'等待同步';
   const summary=data.running?'备份进行中':data.lastError?'最近一次失败':!enabled?'自动备份已关闭':data.firstPending?'空闲后首次备份':!data.lastSuccess?'等待首次备份':'自动备份已开启';
-  return {summary,remoteStatus,synced,localCount:local.length,remoteCount:remote.length,
+  return {summary,remoteStatus,synced,invalid,localCount:local.length,remoteCount:remote.length,
     localBytes:local.reduce((sum,item)=>sum+item.bytes,0),
-    warning:!data.running && (!!data.lastError || !enabled || !data.lastSuccess)};
+    warning:!data.running && (!!data.lastError || invalid>0 || !enabled || !data.lastSuccess)};
 }
 function labelValue(label,value,detail) {
   const card=element('div','monitor-metric');
@@ -35,14 +36,16 @@ export function renderBackupHealth(data) {
   const health=backupSummary(data);
   const state=labelValue('备份计划',health.summary, data.settings.enabled?'下次 '+dateText(data.nextRun):'可手动备份');
   if(health.warning)state.classList.add('needs-review');
-  const remote=labelValue('异地副本',health.remoteStatus,!data.offsite?'请配置独立 OSS 或下载副本到其他设备':
-    health.synced?'已记录 '+health.remoteCount+' 份副本':'当前目标尚未同步最新备份');
-  if(!health.synced)remote.classList.add('needs-review');
+  const target=data.offsite?
+    labelValue('异地副本',health.remoteStatus,health.synced?'已记录 '+health.remoteCount+' 份副本':'当前目标尚未同步最新备份'):
+    labelValue('备份分区可用空间',formatBytes(data.volume?.free),data.volume?'总容量 '+formatBytes(data.volume.total):'请检查服务器备份目录');
+  if(data.offsite && !health.synced)target.classList.add('needs-review');
   if(data.firstPending && !data.running)state.lastElementChild.textContent='停止写入满 1 分钟后，下一轮检查时启动';
   $('#backup-health').replaceChildren(state,
     labelValue('上次成功 · 北京时间',dateText(data.lastSuccess),data.records[0]?.mode==='references'?'轻量备份，恢复需要云端图片':data.records.length?'完整备份，含作品图片':'尚无备份记录'),
-    labelValue('本地留存',health.localCount+' 份', formatBytes(health.localBytes)+' · 按备份记录统计'),
-    remote);
+    labelValue('服务器留存',health.localCount+' 份', formatBytes(health.localBytes)+
+      (health.invalid?' · '+health.invalid+' 份异常，请检查备份目录':' · 按备份记录统计')),
+    target);
 }
 function meter(label,used,total) {
   const line=element('div','space-line');

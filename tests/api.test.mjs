@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import {unpackBases} from '../public/panorama-stream.js';
 import { Readable } from 'node:stream';
 const root = path.resolve(import.meta.dirname, '..');
 const base = 'http://127.0.0.1:4187';
@@ -141,9 +142,26 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     assert.equal((await request('/api/works/'+pano.id,'PUT',{hfov:200})).status,400);
     const angle=await request('/api/works/'+pano.id,'PUT',{yaw:-60,pitch:5,hfov:78}).then(r=>r.json());
     assert.equal(angle.yaw,-60);
+    const {baseRevision}=await request('/api/panorama/'+pano.id).then(r=>r.json());
+    const bundle='/panorama/'+pano.id+'/base?v='+baseRevision;
+    const packed=await request(bundle,'GET',undefined,false);
+    assert.equal(packed.status,200);
+    assert.match(packed.headers.get('cache-control'),/no-store/);
+    const contents=await packed.arrayBuffer();
+    const faces=unpackBases(pano.id,contents);
+    assert.equal(faces.size,6);
+    for(const [url,blob] of faces){
+      const image=Buffer.from(await blob.arrayBuffer());
+      assert.equal((await sharp(image).metadata()).width,512);
+      assert.deepEqual(image,Buffer.from(await (await request(url)).arrayBuffer()));
+    }
+    assert.throws(()=>unpackBases(pano.id,contents.slice(0,-5)));
+    assert.equal((await request(bundle+'old')).status,409);
     const tile=await request('/panorama/'+pano.id+'/1/f/0/0.webp');assert.equal(tile.status,200);assert.equal((await sharp(Buffer.from(await tile.arrayBuffer())).metadata()).width,512);
     assert.equal((await request('/panorama/'+pano.id+'/99/f/0/0.webp')).status,404);
-    await request('/api/works/'+pano.id,'PUT',{status:'draft'});assert.equal((await request('/panorama/'+pano.id+'/1/f/0/0.webp')).status,404);await request('/api/works/'+pano.id,'PUT',{status:'published',panoramaMode:'auto'});
+    await request('/api/works/'+pano.id,'PUT',{status:'draft'});
+    assert.equal((await request(bundle)).status,404);
+    assert.equal((await request('/panorama/'+pano.id+'/1/f/0/0.webp')).status,404);await request('/api/works/'+pano.id,'PUT',{status:'published',panoramaMode:'auto'});
     assert.equal((await request('/api/admin/insights','GET',undefined,false)).status,401);
     await request('/api/events','POST',{event:'view',work:photo.id},false);await request('/api/events','POST',{event:'view',work:photo.id},false);
     const report=await request('/api/admin/insights').then(r=>r.json());
@@ -745,6 +763,8 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     assert.equal((await request('/api/admin/backups/run','POST',{})).status,202);
     let state;for(let i=0;i<100;i++){state=await request('/api/admin/backups').then(r=>r.json());if(!state.running)break;await new Promise(resolve=>setTimeout(resolve,50));}
     assert.equal(state.running,false);assert.equal(state.lastError,'');assert.equal(state.records.length,1);assert.equal(state.records[0].sha256.length,64);
+    assert.ok(state.volume.total>=state.volume.free && state.volume.free>0);
+    assert.equal(state.records[0].localIssue,'');
     const route='/api/admin/backups/'+state.records[0].name+'/download';assert.equal((await request(route,'GET',undefined,false)).status,401);
     const archive=await request(route);assert.equal(archive.status,200);const file=path.join(dir,'automatic-test.tar.gz');await writeFile(file,Buffer.from(await archive.arrayBuffer()));
     const restored=await mkdtemp(path.join(os.tmpdir(),'portfolio-auto-restore-'));const extraction=spawnSync('tar',['-xzf',file,'-C',restored],{windowsHide:true});assert.equal(extraction.status,0);

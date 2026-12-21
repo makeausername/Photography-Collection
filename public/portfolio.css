@@ -388,8 +388,10 @@
 .clear-filters { align-self:end; color:var(--ink); min-height:44px; background:none; border:0; text-decoration:underline; text-underline-offset:4px }
 @media(max-width:650px){ .related-works > div { grid-template-columns:1fr } }
 
-.viewer-dialog .viewer-stage.photo-zoomed { display:flex; justify-content:flex-start; align-items:flex-start; overflow:auto; cursor:zoom-out; overscroll-behavior:contain }
-.viewer-dialog .viewer-stage.photo-zoomed > img { max-width:none; max-height:none; flex:none; margin:auto; touch-action:pan-x pan-y pinch-zoom; display:block }
+.viewer-dialog .viewer-stage.photo-zoomed { display:flex; justify-content:flex-start; align-items:flex-start; overflow:auto; cursor:grab; overscroll-behavior:contain; user-select:none }
+.viewer-dialog .viewer-stage.photo-zoomed.is-panning,
+.viewer-dialog .viewer-stage.photo-zoomed.is-panning > img { cursor:grabbing }
+.viewer-dialog .viewer-stage.photo-zoomed > img { max-width:none; max-height:none; flex:none; margin:auto; cursor:inherit; touch-action:pan-x pan-y pinch-zoom; display:block }
 .viewer-navigation .photo-zoom { min-width:48px; padding-inline:6px; font-size:13px }
 @media (max-width:420px){.viewer-dialog .viewer-navigation{ gap:6px; padding-inline:4px }}
 @media (prefers-reduced-motion:no-preference) {

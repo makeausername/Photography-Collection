@@ -174,7 +174,8 @@ async function health(){
     const status=backupSummary(backup);
     row('备份计划',status.summary,status.warning);
     row('最近成功',dateText(backup.lastSuccess));
-    row('异地备份',status.remoteStatus,!status.synced);
+    if(backup.offsite)row('异地备份',status.remoteStatus,!status.synced);
+    else row('服务器备份',status.localCount+' 份'+(status.invalid?' · '+status.invalid+' 份异常':''),status.invalid>0);
   } else row('备份状态','读取失败',true);
 }
 let refreshChart;

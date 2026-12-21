@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { automaticBackups, nextBackupAt } from '../lib/automatic-backup.mjs';
@@ -59,4 +59,23 @@ test('首份备份等待图库写入空闲，异地故障保留可恢复的首�
   assert.ok(manager.status().lastSuccess);
   assert.equal(manager.status().records[0].offsite.bucket,'first');
   assert.equal(manager.status().firstPending,false);
+});
+
+test('服务器备份按实际目标统计分区，报告丢失和截断的副本，不更改记录',async t=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'backup-volume-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const manager=await automaticBackups({dataDir:dir,directory:path.join(dir,'separate-volume'),
+    snapshot:()=>({works:[]}),acquire:()=>true,release:()=>{},exporter:async(a,b,res)=>res.end('archive')});
+  assert.equal((await manager.inspect()).volume,null);
+  manager.start(true);await manager.wait();
+  const good=await manager.inspect();
+  assert.equal(good.records[0].localIssue,'');
+  assert.ok(good.volume.total>0);
+  const file=await manager.file(good.records[0].name);
+  await writeFile(file,'x');
+  assert.equal((await manager.inspect()).records[0].localIssue,'文件大小异常');
+  await assert.rejects(manager.file(good.records[0].name),/文件大小异常/);
+  await rm(file);
+  assert.equal((await manager.inspect()).records[0].localIssue,'文件不可用');
+  assert.equal(manager.status().records[0].localIssue,undefined);
 });

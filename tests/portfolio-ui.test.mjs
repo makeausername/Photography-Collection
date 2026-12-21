@@ -1,4 +1,4 @@
-import {tileStream,readMedia} from '../public/panorama-stream.js';
+import {tileStream,readMedia,baseCache,unpackBases} from '../public/panorama-stream.js';
 import {panoramaRenderer} from '../lib/panorama-renderer.mjs';
 import {direction} from '../lib/panorama-worker.mjs';
 import {panoramaTiles} from '../lib/panorama-tiles.mjs';
@@ -169,4 +169,36 @@ test('排队时关闭的全景不会再解码源图，仍有访客时保留共�
   const [a,b]=await Promise.all([tile(work,{},options),tile(work,{},options)]);
   assert.equal(decodes,1);
   assert.ok(a.length);assert.deepEqual(a,b);
+});
+
+test('六面缓存限三幅，版本变化、撤回、异常包与退出均不复用旧画面',async()=>{
+  const face=await sharp({create:{width:64,height:64,channels:3,background:'pink'}}).webp().toBuffer();
+  const bytes=Buffer.concat(Array(6).fill(face));
+  const buffer=Uint8Array.from(bytes).buffer;
+  assert.throws(()=>unpackBases('a',buffer.slice(0,-1)),/不完整/);
+  assert.throws(()=>unpackBases('a',Uint8Array.from([...bytes,0]).buffer),/数量不符/);
+  const requests=[];
+  const cache=baseCache(async(url,signal,parse)=>{
+    requests.push(url);
+    if(url.endsWith('withdrawn'))throw Object.assign(Error('withdrawn'),{status:404});
+    if(url.endsWith('slow'))return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('cancel'))));
+    return parse(new Response(bytes));
+  });
+  const controller=new AbortController();
+  const get=(id,rev='1')=>cache.get(id,rev,controller.signal);
+  const a=await get('a');
+  assert.equal(a.size,6);
+  await get('b');await get('c');
+  assert.equal(await get('a'),a);
+  assert.equal(requests.length,3);
+  await get('d');await get('b');
+  assert.equal(requests.length,5);
+  assert.notEqual(await get('a','2'),a);
+  await assert.rejects(get('a','withdrawn'),/withdrawn/);
+  const late=get('a','slow');
+  cache.stopExcept('b');
+  assert.equal((await late).size,0);
+  const b=await get('b');
+  cache.clear();
+  assert.notEqual(await get('b'),b);
 });

@@ -455,7 +455,26 @@ function hasUnsaved() { return journalDirty() || lifecycleDirty() || studioDirty
 window.addEventListener('beforeunload',e=>{if(hasUnsaved()){e.preventDefault();e.returnValue='';}});
 $('#logout').onclick=async()=>{if(hasUnsaved()&&!confirm('还有未保存的修改或未完成的上传，确定退出？'))return;try{await api('/api/logout',json('POST',{}));settingsDirty=editDirty=batchDirty=false;queue=[];try{sessionStorage.removeItem(locationKey);}catch{}location.reload();}catch(e){toast(e.message);}};
 let tilePoll, tileToken=0, angleView, viewerScript, angleToken=0;
+let angleObserver,angleFrame;
+function fitAnglePreview(){
+  cancelAnimationFrame(angleFrame);
+  angleFrame=requestAnimationFrame(()=>{
+    const canvas=$('#angle-canvas'),apply=$('#angle-apply');
+    if(!angleView || canvas.hidden || !canvas.clientWidth)return;
+    angleView.resize();
+    const viewport=canvas.closest('.dialog-scroll');
+    const top=canvas.getBoundingClientRect().top;
+    const bottom=apply.getBoundingClientRect().bottom;
+    const height=viewport.clientHeight;
+    // Scroll the editor only; the fixed footer lies outside this viewport.
+    const offset=top-viewport.getBoundingClientRect().top;
+    viewport.scrollTop+=offset-Math.max(0,(height-(bottom-top))/2);
+  });
+}
 function closeAngles(){
+  angleObserver?.disconnect();
+  angleObserver=null;
+  cancelAnimationFrame(angleFrame);
   angleToken++;
   angleView?.destroy();
   angleView=null;
@@ -491,9 +510,12 @@ $('#angle-preview').onclick=async()=>{
       yaw:+fields.yaw.value,pitch:+fields.pitch.value,hfov:+fields.hfov.value,minHfov:40,maxHfov:120});
     angleView.on('load',()=>{
       if(ticket!==angleToken)return;
-      canvas.scrollIntoView({block:'center'});
       help.textContent='拖动或缩放预览图，选好角度后点击使用并保存作品。';
       $('#angle-apply').hidden=false;
+      angleObserver=new ResizeObserver(fitAnglePreview);
+      angleObserver.observe(canvas);
+      angleObserver.observe(canvas.closest('.dialog-scroll'));
+      fitAnglePreview();
     });
     angleView.on('error',()=>{if(ticket===angleToken)help.textContent='无法显示预览，仍可手动输入角度。';});
   }catch{if(ticket===angleToken)help.textContent='无法显示预览，仍可手动输入角度。';}
