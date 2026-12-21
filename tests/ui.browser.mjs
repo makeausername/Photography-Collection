@@ -25,7 +25,7 @@ async function fixture(dir) {
     const file = id+'.webp';
     await sharp({create:{width,height,channels:3,background:{r:n*22,g:80,b:95}}})
       .webp().toFile(path.join(dir,'uploads',file));
-    works.push({id,kind:pano?'panorama':'photo',title:'影像 '+n,category:'山川湖海',
+    works.push({id,panoramaMode:n===8?'tiles':'auto',kind:pano?'panorama':'photo',title:'影像 '+n,category:'山川湖海',
       location:n%2?'青海':'川西',seriesId:n%2?'':'travel',year:'2025',status:'published',
       width,height,image:'/uploads/'+file,preview:'/uploads/'+file,description:'旅行'});
   }
@@ -95,6 +95,42 @@ test('前后台浏览器回归（临时库）',async t=>{
     p.on('pageerror',error=>errors.push(error.message));
     return p;
   }
+  await t.test('真实分级全景等待首帧，窗口全屏回退、退出、缺图重试和普通模式',async()=>{
+    const p=await page(390,844);
+    await p.addInitScript(()=>{Element.prototype.requestFullscreen=()=>Promise.reject(Error('unsupported'));});
+    let release;
+    const wait=new Promise(resolve=>{release=resolve;});
+    const tiles='**/panorama/*/*/*/*/*.webp';
+    await p.route(tiles,async r=>{await wait;await r.continue();});
+    await p.goto(base+'/panoramas');
+    await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+    await p.locator('.pano-card').first().click();
+    await p.waitForSelector('.panorama-player canvas');
+    assert.ok(await p.isVisible('.pano-poster'));
+    assert.ok(await p.isVisible('.pano-status'));
+    release();
+    await p.waitForSelector('.pano-controls button:first-child:enabled',{timeout:12000});
+    assert.ok(!await p.isVisible('.pano-poster'));
+    await p.click('#pano-fullscreen');
+    await p.waitForSelector('#viewer-stage.window-full');
+    assert.equal(await p.innerText('#pano-fullscreen'),'退出全屏');
+    assert.equal(Math.round((await p.locator('#viewer-stage').boundingBox()).height),844);
+    await p.keyboard.press('Escape');
+    assert.ok(await p.isVisible('#viewer-dialog'));
+    assert.equal(await p.innerText('#pano-fullscreen'),'全屏');
+    await p.click('#viewer-next');
+    await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='2 / 2');
+    await p.waitForSelector('.pano-controls button:first-child:enabled');
+    await p.unroute(tiles);
+    await p.route(tiles,r=>r.fulfill({status:503}));
+    await p.click('#viewer-previous');
+    await p.waitForSelector('.pano-status button',{timeout:18000});
+    assert.ok(await p.isVisible('.pano-poster'));
+    await p.getByRole('button',{name:'普通模式'}).click();
+    await p.waitForSelector('.pano-controls button:first-child:enabled');
+    await p.click('#close-viewer');
+    await p.close();
+  });
   await t.test('入口顺序、失败重试、单次请求、缩放与全景键盘隔离',async()=>{
     const p=await page(390,844);
     await p.goto(base+'/works');
@@ -106,6 +142,9 @@ test('前后台浏览器回归（临时库）',async t=>{
     await p.click('#viewer-retry');
     await p.waitForSelector('#viewer-next:enabled');
     assert.equal(await p.innerText('#viewer-position'),'1 / 8');
+    await p.click('#photo-zoom');
+    assert.ok(await p.isVisible('#viewer-stage.photo-zoomed'));
+    await p.click('#photo-zoom');
     await p.keyboard.press('ArrowRight');
     await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='2 / 8');
     assert.equal(await p.innerText('#viewer-title'),'影像 1');
@@ -263,6 +302,69 @@ test('前后台浏览器回归（临时库）',async t=>{
     assert.ok(await p.isVisible('#viewer-dialog'));
     await p.keyboard.press('Escape');
     await p.waitForSelector('#viewer-dialog',{state:'hidden'});
+    await p.close();
+  });
+  await t.test('手机后台预览并保存全景视角，生成六面，按条件选择并逐张编辑',async()=>{
+    const p=await page(320,760);
+    await p.goto(base+'/admin');
+    await p.fill('#login-password',password);
+    await p.click('#login-button');
+    await p.waitForSelector('#dashboard');
+    await panel(p,'work');
+    await p.click('#filter-toggle');
+    await p.selectOption('#filter-kind','panorama');
+    await p.locator('.admin-card-actions button').first().click();
+    await p.click('#work-form .extra-fields summary');
+    await p.fill('[name=yaw]','45');
+    await p.click('#angle-preview');
+    await p.click('#angle-apply');
+    assert.equal(await p.inputValue('[name=yaw]'),'45');
+    await p.click('#rebuild-tiles');
+    await p.waitForFunction(()=>document.querySelector('#tile-state').textContent.includes('6 / 6'));
+    await p.click('#save-work');
+    await p.waitForSelector('#edit-dialog',{state:'hidden'});
+    await p.click('#select-filtered');
+    await p.click('#batch-edit');
+    await p.click('#row-editor summary');
+    assert.equal(await p.locator('.batch-row').count(),2);
+    await p.locator('.batch-row .metadata-row input').first().fill('雪山与湖泊');
+    await p.click('#save-batch');
+    await p.waitForSelector('#batch-dialog',{state:'hidden'});
+    const data=await p.evaluate(()=>fetch('/api/library?kind=panorama').then(r=>r.json()));
+    assert.equal(data.works[0].location,'雪山与湖泊');
+    assert.equal(data.works[0].yaw,45);
+    assert.equal(data.works[1].location,'青海');
+    await p.close();
+  });
+  await t.test('上传队列比对相似图、逐张覆盖资料与统一设置隔离',async()=>{
+    const p=await page(390,844);
+    await p.goto(base+'/admin');
+    await p.fill('#login-password',password);
+    await p.click('#login-button');
+    await p.waitForSelector('#dashboard');
+    await panel(p,'work');
+    await p.click('#new-work');
+    const buffer=await sharp(Buffer.from('<svg width="180" height="90"><rect fill="black" width="180" height="90"/><rect fill="white" width="75" height="90"/></svg>')).jpeg().toBuffer();
+    await p.setInputFiles('#photo-input',['one.jpg','two.jpg'].map(name=>({name,mimeType:'image/jpeg',buffer})));
+    await p.click('#compare-library');
+    await p.waitForFunction(()=>document.querySelector('#compare-result').textContent.includes('已比对 2 张'));
+    assert.match(await p.innerText('#compare-result'),/发现 1 张可能相似/);
+    await p.selectOption('#upload-category','山川湖海');
+    await p.click('#queue-compact');
+    const row=p.locator('#upload-queue .metadata-row').first();
+    await row.locator('input').fill('江南');
+    await row.locator('select').first().selectOption('江南园林');
+    await row.locator('select').last().selectOption('travel');
+    const bodies=[];
+    await p.route('**/api/works',r=>{
+      bodies.push(r.request().postDataBuffer().toString('utf8'));
+      return r.fulfill({status:503,json:{error:'测试上传失败'}});
+    });
+    await p.click('#start-upload');
+    await p.waitForFunction(()=>document.querySelector('#upload-counts').textContent.includes('失败 2'));
+    assert.equal(bodies.length,2);
+    assert.ok(bodies[0].includes('江南园林')&&bodies[0].includes('travel'));
+    assert.ok(bodies[1].includes('山川湖海')&&!bodies[1].includes('江南'));
     await p.close();
   });
   await t.test('暂停续传和重试只处理异常项，恢复显示后才允许提交新照片',async()=>{

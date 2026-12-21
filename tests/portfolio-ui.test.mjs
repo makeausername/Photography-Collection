@@ -1,0 +1,113 @@
+import {direction} from '../lib/panorama-worker.mjs';
+import {panoramaTiles} from '../lib/panorama-tiles.mjs';
+import {mkdtemp, readdir, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { libraryPage,siteData } from '../lib/library.mjs';
+import { categoryFields,categoryOptions } from '../public/categories.js';
+import { prepareUpload } from '../public/admin-metadata.js';
+import { similar } from '../public/admin-rows.js';
+import { parseProtection } from '../lib/image-protection.mjs';
+import { viewAngles,warmPanoramas } from '../lib/panorama-tiles.mjs';
+import { renderPublicPage } from '../lib/public-pages.mjs';
+
+test('大图库自动轮播与精选错开，手工选择优先，分页不丢作品',()=>{
+  const works=Array.from({length:32},(_,n)=>({id:String(n),kind:'photo',location:'地点'+Math.floor(n/4),category:'风光'}));
+  const db={works,settings:{}};
+  const view=siteData(db,{});
+  assert.equal(view.heroSlides.length,5);
+  assert.equal(new Set(view.heroSlides.map(s=>s.work.location)).size,5);
+  assert.equal(new Set([...view.heroSlides.map(s=>s.workId),...view.photos.map(w=>w.id)]).size,11);
+  assert.deepEqual([1,2,3].flatMap(page=>libraryPage(db,{page}).works.map(w=>w.id)),works.map(w=>w.id));
+  works[0].status='draft';
+  db.settings={heroSlides:[{workId:'9'}],featuredPhotos:['0','21','14']};
+  const manual=siteData(db,db.settings);
+  assert.deepEqual(manual.photos.map(w=>w.id),['21','14']);
+  assert.deepEqual(manual.heroSlides.map(s=>s.workId),['9']);
+});
+test('隐藏题材只影响筛选条，旧题材仍可编辑',()=>{
+  const settings=categoryFields({categoryOrder:'江南园林，旧题材、旧题材',hiddenCategories:'城市建筑'},{});
+  const works=['城市建筑','旧题材','江南园林'].map(category=>({category}));
+  assert.deepEqual(categoryOptions(works,settings,true),['江南园林','旧题材']);
+  assert.ok(categoryOptions(works,settings).includes('城市建筑'));
+  assert.throws(()=>categoryFields({categoryOrder:['注入']},{}));
+});
+test('没有联系方式时不引向空白咨询页，保留合法授权渠道和关联作品',()=>{
+  const work={id:'a',title:'山',category:'山',kind:'photo'};
+  const db={works:[work,{...work,id:'b'},{...work,id:'c',status:'draft'}],settings:{}};
+  const render=settings=>renderPublicPage('work',settings,work,null,{origin:'https://example.com',db});
+  assert.doesNotMatch(render({}),/about\?work=/);
+  assert.match(render({}),/暂未开放图片使用咨询/);
+  assert.doesNotMatch(render({}),/work\/c"/);
+  assert.match(render({wechat:'摄影'}),/about\?work=a/);
+  work.vcgLicenseUrl='https://example.com/image';
+  assert.match(render({}),/在视觉中国获取授权/);
+});
+test('逐张资料覆盖只影响当前行，重试沿用首批状态，近似提示不自动淘汰',()=>{
+  const item={state:'pending',overrides:{category:'园林',location:'苏州',seriesId:'',status:'published'}};
+  const base={category:'山川',location:'川西',seriesId:'s',status:'draft',year:'2025',kind:'photo'};
+  assert.deepEqual(prepareUpload(item,base,false),{...base,category:'园林',location:'苏州',seriesId:''});
+  item.overrides={};item.state='error';
+  assert.deepEqual(prepareUpload(item,{...base,status:'published'},false),base);
+  const pixels=Array.from({length:72},(_,i)=>i*3);
+  assert.ok(similar(pixels,pixels.map(v=>v+6)));
+  assert.ok(!similar(pixels,[...pixels].reverse()));
+});
+test('全景参数边界、独立水印和保护设置',()=>{
+  assert.deepEqual(viewAngles({yaw:'-89.4',pitch:30}),{yaw:-89.4,pitch:30,hfov:100});
+  for(const values of [{yaw:181},{pitch:-91},{hfov:NaN},{hfov:0},{yaw:[]}])assert.throws(()=>viewAngles(values));
+  assert.throws(()=>parseProtection({panoOpacity:0},{}));
+  const settings=parseProtection({panoSize:'80',panoPosition:'65'},{watermarkOpacity:78});
+  assert.equal(settings.watermarkOpacity,78);
+  assert.equal(settings.panoSize,80);
+});
+test('基础面优先朝向、重复任务合并、过期任务终止',async()=>{
+  const work={id:'1',kind:'panorama',width:8192,image:'a',yaw:90};
+  let latest={work,settings:{}};
+  const calls=[];
+  const run=warmPanoramas(async(w,s,tile)=>{calls.push(tile.face);return true;},()=>latest);
+  const job=run(work,{},'fill');
+  assert.equal(run(work,{},'fill'),job);
+  for(let i=0;i<10&&job.state==='running';i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(job.state,'ready');assert.equal(job.count,6);
+  assert.equal(calls[0],'r');assert.equal(new Set(calls).size,6);
+  run(work,{},'refresh');
+  latest={work:{...work,image:'b'},settings:{}};
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,6);
+});
+
+test('全景六面十二条接缝对应同一方向，天空和地面不能纵向镜像',()=>{
+  for(const t of [-1,-.7,-.1,.35,.9,1]){
+    const edge=(a,b)=>assert.deepEqual(a,b);
+    for(const [a,b] of [['f','r'],['r','b'],['b','l'],['l','f']]){
+      edge(direction(a,1,t),direction(b,-1,t));
+    }
+    for(const sign of [-1,1]){
+      const face=sign===1?'u':'d';
+      edge(direction('f',t,-sign),direction(face,t,sign));
+      edge(direction('b',t,-sign),direction(face,-t,-sign));
+      edge(direction('r',t,-sign),direction(face,1,-sign*t));
+      edge(direction('l',t,-sign),direction(face,-1,sign*t));
+    }
+  }
+});
+
+test('损坏的基础面不能计入完成数，可重新生成，水印变化不复用旧缓存',async()=>{
+  const folder=await mkdtemp(path.join(tmpdir(),'base-tiles-'));
+  const source=await sharp({create:{width:128,height:64,channels:3,background:'navy'}}).webp().toBuffer();
+  const tile=panoramaTiles(folder,async()=>source,{info:async()=>({fingerprint:'demo'})});
+  const work={image:'/uploads/a.webp',width:8192,id:'a'},params={face:'f',level:1,x:0,y:0};
+  const options={watermark:'on',panoOpacity:55};
+  const first=await tile(work,options,params);
+  const check={...params,check:true};
+  assert.deepEqual(await tile(work,options,check),first);
+  assert.equal(await tile(work,{...options,panoOpacity:50},check),null);
+  const file=(await readdir(folder)).find(name=>name.endsWith('.webp'));
+  await writeFile(path.join(folder,file),first.subarray(0,40));
+  assert.equal(await tile(work,options,check),null);
+  assert.deepEqual(await tile(work,options,params),first);
+});

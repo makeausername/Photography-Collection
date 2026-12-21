@@ -161,3 +161,20 @@ body:has(.draft-screen[open]) {overflow:hidden}
   :is(#edit-dialog,#batch-dialog,#upload-dialog) .dialog-actions {padding-block:6px}
   :is(#edit-dialog,#batch-dialog) .dialog-actions {row-gap:4px}
 }
+
+.angle-fields,.metadata-row { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:8px 0 }
+.metadata-row label,.angle-fields label { font-size:13px; min-width:0; margin:0 }
+.metadata-row :is(input,select),.angle-fields input { min-width:0; width:100%; min-height:44px; padding:7px }
+.batch-row { display:grid; grid-template-columns:64px minmax(0,1fr); align-items:center; gap:8px; padding:14px 0; border-bottom:1px solid var(--line) }
+.batch-row img { width:64px; height:48px; object-fit:cover }
+.batch-row .metadata-row { grid-column:1/-1 }
+#pano-editor a { display:inline-flex; align-items:center; padding:0 8px; min-height:44px }
+#row-editor summary,#compare-library,#queue-compact { min-height:44px; cursor:pointer; padding-block:12px }
+@media(max-width:600px){
+ .metadata-row { grid-template-columns:1fr }
+ .admin-card .admin-card-body :is(h3,p,.card-line,.card-extra,.work-tags span) { white-space:normal; overflow-wrap:anywhere; max-width:100%; height:auto }
+ .angle-fields input { font-size:16px }
+}
+
+#angle-canvas { position:relative; width:100%; height:clamp(180px,32vh,350px); margin-block:10px }
+#angle-apply,#angle-preview { min-height:44px }

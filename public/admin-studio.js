@@ -13,7 +13,7 @@ const option=(value,label)=>{const e=node('option',label);e.value=value;return e
 const published=work=>work.status!=='draft';
 const savedSelection = kind => {
   const {portfolio}=context, key=kind==='photo'?'featuredPhotos':'featuredPanoramas';
-  return (portfolio.settings[key] || portfolio.works.filter(w=>published(w)&&w.kind===kind).slice(0,kind==='photo'?6:3).map(w=>w.id)).filter(id=>portfolio.works.some(w=>w.id===id&&published(w)));
+  return (portfolio.settings[key] || portfolio.autoFeatured?.[kind] || portfolio.works.filter(w=>published(w)&&w.kind===kind).slice(0,kind==='photo'?6:3).map(w=>w.id)).filter(id=>portfolio.works.some(w=>w.id===id&&published(w)));
 };
 let featuredDraft=null, savingFeatured=false,featuredBase,featuredVersion,featuredNotice='';
 function readFeatured(){

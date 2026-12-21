@@ -79,7 +79,11 @@ export async function inspectPhoto(file) {
 export function uploadFields(item,common,readDate) {
   const base=item.original ?? common;
   const year=item.original ? base.year : (base.year.trim() || (readDate && item.meta?.date) || '');
-  return {...base,kind:item.kind || base.kind,year:item.dateOverride ?? year};
+  const fields={...base,kind:item.kind || base.kind,year:item.dateOverride ?? year};
+  for(const key of ['location','category','seriesId']){
+    if(item.overrides?.[key]!==undefined)fields[key]=item.overrides[key];
+  }
+  return fields;
 }
 
 // Capture the common fields and EXIF fallback once. A retry may change the

@@ -1,6 +1,7 @@
+import { categoryFields } from './public/categories.js';
 import { offsiteBackup } from './lib/offsite-backup.mjs';
 import { mountJournal, journalEntries } from './lib/journal.mjs';
-import { panoramaConfig, panoramaTiles } from './lib/panorama-tiles.mjs';
+import { panoramaConfig, panoramaTiles, warmPanoramas, viewAngles } from './lib/panorama-tiles.mjs';
 import { insights } from './lib/insights.mjs';
 import { resolveHeroSlides, parseHeroSlides, parseHeroPlayback } from './lib/hero.mjs';
 import { libraryPage, queryWorks, featured, publicWork, publicSeries, siteData, workYear } from './lib/library.mjs';
@@ -43,6 +44,10 @@ function writeJSON(file, value) {
   renameSync(file + '.tmp', file);
 }
 let db = repository.load();
+const warm=warmPanoramas(tileImage,id=>({work:db.works.find(w=>w.id===id),settings:protectionSettings(db.settings)}));
+function precompute(work) {
+  if(work.kind==='panorama')warm(work,protectionSettings(db.settings),'fill');
+}
 let auth = existsSync(authPath) ? JSON.parse(readFileSync(authPath, 'utf8')) : null;
 const save = next => { repository.save(next); db = next; };
 function setPassword(password) {
@@ -204,11 +209,8 @@ function siteFields(settings=adminSettings()){
   return fields;
 }
 function featuredSelection(){
-  const selected=(key,kind,limit)=>{
-    const available=new Set(db.works.filter(w=>w.kind===kind&&published(w)).map(w=>w.id));
-    return db.settings[key]?.filter(id=>available.has(id)) ?? [...available].slice(0,limit);
-  };
-  return {photo:selected('featuredPhotos','photo',6),panorama:selected('featuredPanoramas','panorama',3)};
+  const selected=kind=>featured(db,kind).map(work=>work.id);
+  return {photo:selected('photo'),panorama:selected('panorama')};
 }
 function heroSelection(){
   const {heroSlides,heroAutoplay='on',heroInterval=7}=db.settings;
@@ -247,7 +249,7 @@ app.get('/api/admin/portfolio', admin, (req, res) => {
   const settings=adminSettings(),hero=heroSelection();
   res.json({
     ...view, works:db.works.map(editable), series:(db.series||[]).map(item=>editable(adminSeries(item))), trash:(db.trash||[]).map(editable),
-    settings, heroSlides:hero.slides,
+    settings, autoFeatured:featuredSelection(), heroSlides:hero.slides,
     versions:{settings:editVersion(siteFields(settings)),featured:editVersion(featuredSelection()),hero:editVersion(hero)}
   });
 });
@@ -272,7 +274,7 @@ app.post('/api/login', (req, res) => {
 app.post('/api/logout', admin, (req, res) => { sessions.delete(token(req)); res.clearCookie('portfolio_session', { path: '/' }); res.json({ ok: true }); });
 function text(value, max = 200) { return typeof value === 'string' ? value.trim().slice(0, max) : ''; }
 function pageSeries(work) { return publicSeries(db).some(s=>s.id===work.seriesId) ? work.seriesId : ''; }
-function workFields(body) {
+function workFields(body,kind=body.kind) {
   const title = text(body.title, 80), category = text(body.category, 40);
   if (!title || !category) throw new Error('请填写作品标题和分类');
   const seriesId = text(body.seriesId, 80);
@@ -280,7 +282,7 @@ function workFields(body) {
   const licensing={};
   for(const key of ['vcgLicenseUrl','tuchongLicenseUrl']) { licensing[key]=text(body[key],500); if(licensing[key]&&!validSocialURL(licensing[key]))throw Error('授权链接请填写 HTTPS 地址'); }
   const panoramaMode=body.panoramaMode || 'auto';if(!['auto','single','tiles'].includes(panoramaMode))throw Error('全景显示方式无效');
-  return { ...licensing, panoramaMode, title, category, seriesId, description: text(body.description, 1500), location: text(body.location, 100), year: text(body.year, 20) };
+  return { ...licensing, ...(kind==='panorama'?viewAngles(body):{}), panoramaMode, title, category, seriesId, description: text(body.description, 1500), location: text(body.location, 100), year: text(body.year, 20) };
 }
 function workStatus(value, fallback = 'draft') {
   if (value === undefined) return fallback;
@@ -363,7 +365,7 @@ app.post('/api/works', admin, upload.single('photo'), async (req, res, next) => 
     await storage.put('uploads/'+image,sourceBuffer);
     await storage.put('uploads/'+preview,await pipeline.clone().resize({ width: 600, height: 600, fit: 'inside', withoutEnlargement: true }).webp({ quality: 85, effort: 4 }).toBuffer());
     const work = { id, ...fields, sourceHash, kind, status, width: stored.width, height: stored.height, ...(uploadId ? { uploadId } : {}), image: `/uploads/${image}`, preview: `/uploads/${preview}`, demo: false, createdAt: new Date().toISOString() };
-    save({ ...db, works: [work, ...db.works] }); res.status(201).json(editable(work));
+    save({ ...db, works: [work, ...db.works] }); precompute(work); res.status(201).json(editable(work));
   } catch (error) {
     for (const file of [image, preview].filter(Boolean)) await storage.remove('uploads/'+file).catch(()=>{});
     if (/标题|分类|状态|系列|授权|全景显示|Input|image|pixel|buffer|unsupported|corrupt/i.test(error.message)) return res.status(400).json({ error: /标题|分类|状态|系列|授权|全景显示/.test(error.message) ? error.message : '图片无法读取或像素过大，请导出为 JPG 后重试（最大 1.6 亿像素）' });
@@ -374,9 +376,10 @@ app.post('/api/works', admin, upload.single('photo'), async (req, res, next) => 
   }
 });
 app.patch('/api/works/batch', admin, (req, res) => {
-  const { ids, changes } = req.body;
+  const { ids, changes, rows={} } = req.body;
+  if(!rows||typeof rows!=='object'||Array.isArray(rows)||Object.keys(rows).some(id=>!Array.isArray(ids)||!ids.includes(id)))return res.status(400).json({error:'逐张编辑范围无效'});
   if (!Array.isArray(ids) || !ids.length || ids.length > 200 || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) return res.status(400).json({ error: '请选择 1～200 幅作品' });
-  if (!changes || typeof changes !== 'object' || Array.isArray(changes) || !Object.keys(changes).length || Object.keys(changes).some(key => !['category', 'location', 'status', 'seriesId'].includes(key))) return res.status(400).json({ error: '请选择要修改的题材、地点或发布状态' });
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes) || (!Object.keys(changes).length && !Object.keys(rows).length) || Object.keys(changes).some(key => !['category', 'location', 'status', 'seriesId'].includes(key))) return res.status(400).json({ error: '请选择要修改的题材、地点或发布状态' });
   if (ids.some(id => !db.works.some(work => work.id === id))) return res.status(404).json({ error: '部分作品已不存在，请刷新后重新选择' });
   try {
     const patch = {};
@@ -388,7 +391,20 @@ app.patch('/api/works/batch', admin, (req, res) => {
     for(const work of db.works){
       if(selected.has(work.id)&&!checkEdit(res,work,req.body.versions?.[work.id]))return;
     }
-    save({ ...db, works: db.works.map(work => selected.has(work.id) ? { ...work, ...patch } : work) });
+    const works=db.works.map(work=>{
+      if(!selected.has(work.id))return work;
+      const row=Object.hasOwn(rows,work.id)?rows[work.id]:{};
+      if(!row||typeof row!=='object'||Array.isArray(row)||Object.entries(row).some(([key,v])=>!['title','category','location','seriesId'].includes(key)||typeof v!=='string'))throw Error('逐张编辑字段无效');
+      const result={...work,...patch};
+      for(const [key,value] of Object.entries(row)){
+        const max={title:80,category:40,location:100,seriesId:80}[key];
+        if(value.length>max||(['title','category'].includes(key)&&!value.trim()))throw Error('请核对作品标题、题材和地点');
+        result[key]=value.trim();
+      }
+      if(row.seriesId&&!(db.series||[]).some(s=>s.id===result.seriesId))throw Error('旅行系列不存在');
+      return result;
+    });
+    save({...db,works});
     res.json({ updated: ids.length, works:db.works.filter(w=>selected.has(w.id)).map(editable) });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
@@ -396,7 +412,7 @@ app.put('/api/works/:id', admin, (req, res) => {
   const work = db.works.find(x => x.id === req.params.id);
   if (!work) return res.status(404).json({ error: '作品不存在' });
   if(!checkEdit(res,work,req.body?.editVersion))return;
-  try { const updated = { ...work, ...workFields({ ...work, ...req.body }), status: workStatus(req.body.status, work.status || 'published') }; save({ ...db, works: db.works.map(w => w.id === work.id ? updated : w) }); res.json(editable(updated)); }
+  try { const updated = { ...work, ...workFields({ ...work, ...req.body }, work.kind), status: workStatus(req.body.status, work.status || 'published') }; save({ ...db, works: db.works.map(w => w.id === work.id ? updated : w) }); precompute(updated); res.json(editable(updated)); }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post('/api/works/:id/first', admin, (req, res) => {
@@ -462,7 +478,7 @@ app.post('/api/works/:id/image',admin,upload.single('photo'),async(req,res)=>{
     if(!checkEdit(res,current,req.body.editVersion))return;
     const updated={...current,...prepared,demo:false};
     if(current.demo)for(const key of ['credit','source','licenseUrl'])delete updated[key];
-    save({...db,works:db.works.map(item=>item.id===work.id?updated:item)});switched=true;
+    save({...db,works:db.works.map(item=>item.id===work.id?updated:item)});switched=true;precompute(updated);
     const cleanupPending=await removeUnusedFiles([work.image,work.preview]);
     res.json({work:editable(updated),cleanupPending});
   } catch {res.status(400).json({error:'替换未完成。请检查图片格式、全景比例和存储连接；原图片仍保留。'});}
@@ -477,7 +493,7 @@ app.put('/api/settings', admin, (req, res) => {
   const fields=siteFields();
   if(!checkEdit(res,fields,body?.editVersion,editable(fields)))return;
   let protection;
-  try { protection = parseProtection(body, db.settings); } catch (error) { return res.status(400).json({ error: error.message }); }
+  try { protection = {...parseProtection(body, db.settings),...categoryFields(body,db.settings)}; } catch (error) { return res.status(400).json({ error: error.message }); }
   if (!text(body.name, 40)) return res.status(400).json({ error: '请填写网站名称' });
   const email = text(body.email, 150);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: '邮箱格式不正确' });
@@ -490,7 +506,7 @@ app.put('/api/settings', admin, (req, res) => {
   if (footer.xiaohongshuUrl && !validSocialURL(footer.xiaohongshuUrl)) return res.status(400).json({ error: '请填写有效的 HTTPS 小红书主页链接' });
   if (footer.icpNumber && !/^[\u4e00-\u9fff]ICP备\d{6,20}号(?:-\d+)?$/.test(footer.icpNumber)) return res.status(400).json({ error: '请填写完整 ICP 备案号，例如：沪ICP备2025140939号-1' });
   if (footer.policeNumber && !/^[\u4e00-\u9fff]+公网安备\s*\d{14}\s*号$/.test(footer.policeNumber)) return res.status(400).json({ error: '请填写完整公安备案号，包含 14 位数字和末尾的“号”' });
-  save({ ...db, settings: { ...db.settings, name: text(body.name, 40), subtitle: text(body.subtitle, 60), headline: text(body.headline ?? db.settings.headline, 100), coverWorkId, shareCoverWorkId, bio: text(body.bio, 1500), email, wechat: text(body.wechat, 80), ...footer, ...protection } });
+  save({ ...db, settings: { ...db.settings, name: text(body.name, 40), subtitle: text(body.subtitle, 60), headline: text(body.headline ?? db.settings.headline, 100), coverWorkId, shareCoverWorkId, bio: text(body.bio, 1500), email, wechat: text(body.wechat ?? db.settings.wechat, 80), ...footer, ...protection } });
   res.json(editable(siteFields()));
 });
 app.post('/api/password', admin, (req, res) => {
@@ -507,9 +523,20 @@ async function deliverImage(res,buffer,format,allowed=()=>true) {
   if(url)return res.redirect(302,url);
   res.type(type).send(buffer);
 }
+function tileStatus(req,res){
+  const work=db.works.find(w=>w.id===req.params.id&&w.kind==='panorama');
+  if(!work)return res.sendStatus(404);
+  const {state,count}=warm(work,protectionSettings(db.settings),req.method==='POST'?'refresh':req.query.poll?'poll':'check');
+  res.json({state,count});
+}
+app.get('/api/admin/tiles/:id',admin,tileStatus);
+app.post('/api/admin/tiles/:id',admin,tileStatus);
 app.get('/api/panorama/:id',(req,res)=>{
  const work=db.works.find(w=>w.id===req.params.id&&w.kind==='panorama'&&published(w));
- if(!work)return res.sendStatus(404);res.json(panoramaConfig(work));
+ if(!work)return res.sendStatus(404);
+ res.json(panoramaConfig(work));
+ // Existing portfolios may predate tiling. Complete their unseen base faces too.
+ precompute(work);
 });
 app.get('/panorama/:id/:level/:face/:x/:tile',async(req,res)=>{
  res.set('Cache-Control','private, no-store');

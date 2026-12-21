@@ -45,7 +45,7 @@
 .admin-card-body h3 {margin:0;font-weight:500;font-size:14px;line-height:1.55}
 .admin-card-body>p {font-size:12px;min-height:0;margin:4px 0 0}
 .admin-card-body .work-tags {display:flex;gap:4px;flex-wrap:wrap;white-space:normal;margin-top:7px}
-.work-tags span {font-size:10px;max-width:100%;overflow-wrap:anywhere}
+.work-tags span {font-size:11px;max-width:100%;overflow-wrap:anywhere}
 @media (min-width:950px) and (pointer:fine){.library-summary:after{content:"按住 Shift 连续选择";margin-left:auto;color:var(--muted);font-size:12px}}
 .admin-card-actions {display:flex;flex-wrap:nowrap;gap:0;margin:0;padding:0;border-top:1px solid var(--line)}
 .admin-card-actions button {flex:1;min-height:42px;padding:0;font-size:13px;color:#394a3e}
@@ -137,7 +137,7 @@ body:has(.photo-picker[open]) {overflow:hidden}
   .admin-card-body {padding:8px}
   .admin-card-body h3 {font-size:13px}
   .card-select {top:4px;left:4px;padding:9px}
-  .status-badge {top:5px;right:5px;font-size:10px;padding:3px 5px}
+  .status-badge {top:5px;right:5px;font-size:11px;padding:3px 5px}
   .admin-card-actions button {min-height:44px;font-size:13px}
   [data-size=small] .admin-card-actions button {font-size:12px}
   [data-size=small] .status-badge {font-size:9px;top:auto;bottom:4px}

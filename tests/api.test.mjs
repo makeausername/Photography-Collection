@@ -108,6 +108,18 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     const pr = await request('/api/works', 'POST', form(eq, 'panorama')); assert.equal(pr.status, 201); pano = await pr.json();
     assert.equal((await request(photo.image)).status, 200); assert.equal((await request(pano.preview)).status, 200);
   });
+  await t.test('逐张编辑和统一资料原子保存，拒绝越界或空标题',async()=>{
+    const batch=rows=>request('/api/works/batch','PATCH',{ids:[photo.id,pano.id],changes:{location:'共同地点'},rows});
+    assert.equal((await batch({[pano.id]:{title:' '}})).status,400);
+    assert.equal((await batch({outside:{title:'越界'}})).status,400);
+    assert.equal((await batch({[photo.id]:{status:'draft'}})).status,400);
+    const before=await request('/api/admin/portfolio').then(r=>r.json());
+    assert.notEqual(before.works.find(w=>w.id===photo.id).location,'共同地点');
+    const result=await batch({[pano.id]:{location:'例外地点'}}).then(r=>r.json());
+    assert.equal(result.works.find(w=>w.id===photo.id).location,'共同地点');
+    assert.equal(result.works.find(w=>w.id===pano.id).location,'例外地点');
+    await batch({[photo.id]:{location:photo.location},[pano.id]:{location:pano.location}});
+  });
   await t.test('授权链接、筛选、全景分块和统计访问隔离',async()=>{
     assert.equal((await request('/api/works/'+photo.id,'PUT',{vcgLicenseUrl:'javascript:alert(1)'})).status,400);
     assert.equal((await request('/api/works/'+photo.id,'PUT',{vcgLicenseUrl:'https://example.com/photo',year:'2026',location:'四川'})).status,200);
@@ -116,6 +128,19 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     assert.equal((await request('/api/library-facets').then(r=>r.json())).years.includes('2026'),true);
     await request('/api/works/'+pano.id,'PUT',{panoramaMode:'tiles'});
     assert.equal((await request('/api/panorama/'+pano.id).then(r=>r.json())).type,'multires');
+    const jobs='/api/admin/tiles/'+pano.id;
+    assert.equal((await request(jobs,'POST',{},false)).status,401);
+    assert.equal((await request(jobs,'POST',{})).status,200);
+    let state;
+    for(let i=0;i<100;i++){
+      state=await request(jobs+'?poll=1').then(r=>r.json());
+      if(state.state!=='running')break;
+      await new Promise(resolve=>setTimeout(resolve,75));
+    }
+    assert.deepEqual(state,{state:'ready',count:6});
+    assert.equal((await request('/api/works/'+pano.id,'PUT',{hfov:200})).status,400);
+    const angle=await request('/api/works/'+pano.id,'PUT',{yaw:-60,pitch:5,hfov:78}).then(r=>r.json());
+    assert.equal(angle.yaw,-60);
     const tile=await request('/panorama/'+pano.id+'/1/f/0/0.webp');assert.equal(tile.status,200);assert.equal((await sharp(Buffer.from(await tile.arrayBuffer())).metadata()).width,512);
     assert.equal((await request('/panorama/'+pano.id+'/99/f/0/0.webp')).status,404);
     await request('/api/works/'+pano.id,'PUT',{status:'draft'});assert.equal((await request('/panorama/'+pano.id+'/1/f/0/0.webp')).status,404);await request('/api/works/'+pano.id,'PUT',{status:'published',panoramaMode:'auto'});

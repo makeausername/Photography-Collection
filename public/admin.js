@@ -1,3 +1,5 @@
+import { metadataInputs, batchRows, similar, signature } from './admin-rows.js';
+import { acceptsEnquiries } from './contact.js';
 import { mountPreview } from './admin-preview.js';
 import { applyLibraryChange, reconcileEdit, reconcileSettings, withLockedControls, mergeConfig, conflictNotice } from './admin-drafts.js';
 import { inspectPhoto, uploadFields, prepareUpload, uploadTargets, pauseUploads, selectUploadFiles, completeUpload, queueStats, mergeUploadedWorks } from './admin-metadata.js';
@@ -6,7 +8,7 @@ import { mountLifecycle, lifecycleDirty, beginReplacement, replacementBusy, repl
 import { mountInsights } from './admin-insights.js';
 import { mountJournalEditor, journalDirty, openJournal } from './admin-journal.js';
 import { mountStudio, studioDirty } from './admin-studio.js';
-import { orderedCategories } from './categories.js';
+import { categoryOptions } from './categories.js';
 
 const $ = s => document.querySelector(s);
 const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
@@ -58,7 +60,7 @@ $('#login-form').onsubmit = async event => {
 function option(value, label) { const node = make('option', '', label); node.value = value; return node; }
 function categories(selector, firstLabel, firstValue = '') {
   const target = $(selector), current = target.value;
-  target.replaceChildren(option(firstValue, firstLabel), ...orderedCategories(portfolio.works).map(c => option(c, c)));
+  target.replaceChildren(option(firstValue, firstLabel), ...categoryOptions(portfolio.works,portfolio.settings).map(c => option(c, c)));
   if ([...target.options].some(o => o.value === current)) target.value = current;
 }
 const syncNotice=make('div','admin-alert');
@@ -216,7 +218,7 @@ function usageMap() {
     uses.get(id).add(role);
   }
   for(const [kind,key,max] of [['photo','featuredPhotos',6],['panorama','featuredPanoramas',3]]) {
-    const ids = settings[key] || works.filter(w=>w.kind===kind && statusOf(w)==='published').slice(0,max).map(w=>w.id);
+    const ids = settings[key] || portfolio.autoFeatured?.[kind] || works.filter(w=>w.kind===kind && statusOf(w)==='published').slice(0,max).map(w=>w.id);
     for(const id of ids) mark(id,'精选');
   }
   for(const slide of heroSlides || []) mark(slide.workId,'轮播');
@@ -410,6 +412,12 @@ for(const mode of ['grid','list']) $('#view-'+mode).onclick=()=>{viewMode=mode;r
 size.onchange=()=>{remember();renderWorks();};
 sort.onchange=()=>{remember();refreshResults();};
 $('#reset-order').onclick=()=>{if(confirm('恢复本机默认顺序？')){order=[];remember();refreshResults();}};
+$('#select-filtered').onclick=()=>{
+  const matches=filteredWorks();
+  const next=new Set([...selectedIds,...matches.map(w=>w.id)]);
+  if(next.size>200)return toast('每次最多选择 200 幅，请缩小筛选范围');
+  selectedIds=next;anchor=null;renderWorks();
+};
 $('#select-page').onchange=()=>{
   const checked=$('#select-page').checked, works=currentWorks();
   if(checked&&new Set([...selectedIds,...works.map(w=>w.id)]).size>200){toast('每次最多选择 200 幅');selectionState();return;}
@@ -443,11 +451,86 @@ for (const button of document.querySelectorAll('[data-tab]')) button.onclick=()=
 function hasUnsaved() { return journalDirty() || lifecycleDirty() || studioDirty() || settingsDirty || settingsSaving || saving || editDirty || batchDirty || uploading || queue.some(i=>i.state!=='done'); }
 window.addEventListener('beforeunload',e=>{if(hasUnsaved()){e.preventDefault();e.returnValue='';}});
 $('#logout').onclick=async()=>{if(hasUnsaved()&&!confirm('还有未保存的修改或未完成的上传，确定退出？'))return;try{await api('/api/logout',json('POST',{}));settingsDirty=editDirty=batchDirty=false;queue=[];try{sessionStorage.removeItem(locationKey);}catch{}location.reload();}catch(e){toast(e.message);}};
-const workLabels={title:'标题',category:'题材',location:'地点',year:'时间',description:'描述',seriesId:'所属系列',vcgLicenseUrl:'视觉中国链接',tuchongLicenseUrl:'图虫链接',panoramaMode:'全景加载方式',status:'发布状态'};
-const workValues=work=>({...work,status:statusOf(work),panoramaMode:work.panoramaMode||'auto'});
+let tilePoll, tileToken=0, angleView, viewerScript;
+function closeAngles(){
+  angleView?.destroy();
+  angleView=null;
+  $('#angle-canvas').hidden=$('#angle-apply').hidden=true;
+  $('#angle-help').textContent='';
+}
+function loadAngleTools(){
+  if(window.pannellum)return Promise.resolve();
+  if(!viewerScript)viewerScript=new Promise((resolve,reject)=>{
+    const css=make('link');
+    css.rel='stylesheet';
+    css.href='/vendor/pannellum/pannellum.css';
+    const script=make('script');
+    script.src='/vendor/pannellum/pannellum.js';
+    script.onload=resolve;
+    script.onerror=()=>{viewerScript=null;reject(Error());};
+    document.head.append(css,script);
+  });
+  return viewerScript;
+}
+$('#angle-preview').onclick=async()=>{
+  const work=editingWork;
+  const help=$('#angle-help'),fields=$('#work-form').elements;
+  closeAngles();
+  help.textContent='正在准备视角预览…';
+  try{
+    await loadAngleTools();
+    if(work!==editingWork||!$('#edit-dialog').open)return;
+    const canvas=$('#angle-canvas');
+    canvas.hidden=false;
+    angleView=window.pannellum.viewer(canvas,{type:'equirectangular',panorama:work.preview,autoLoad:true,showControls:false,
+      yaw:+fields.yaw.value,pitch:+fields.pitch.value,hfov:+fields.hfov.value,minHfov:40,maxHfov:120});
+    angleView.on('load',()=>{
+      help.textContent='拖动或缩放预览图，选好角度后点击使用并保存作品。';
+      $('#angle-apply').hidden=false;
+    });
+    angleView.on('error',()=>{help.textContent='无法显示预览，仍可手动输入角度。';});
+  }catch{help.textContent='无法显示预览，仍可手动输入角度。';}
+};
+$('#angle-apply').onclick=()=>{
+  if(!angleView)return;
+  const fields=$('#work-form').elements;
+  fields.yaw.value=Math.round(angleView.getYaw());
+  fields.pitch.value=Math.round(angleView.getPitch());
+  fields.hfov.value=Math.round(angleView.getHfov());
+  editDirty=true;
+  $('#angle-help').textContent='已填入下方视角，保存作品后生效。';
+};
+async function showTiles(work,action='check'){
+  clearTimeout(tilePoll);
+  const token=++tileToken;
+  const button=$('#rebuild-tiles'),label=$('#tile-state');
+  button.disabled=true;
+  label.textContent='正在检查全景…';
+  try{
+    const {state,count}=await api('/api/admin/tiles/'+encodeURIComponent(work.id)+(action==='poll'?'?poll=1':''),action==='refresh'?json('POST',{}):{});
+    if(token!==tileToken)return;
+    label.textContent=state==='single'?'已保存为整图模式':state==='error'?'基础画面生成失败，请重试':(state==='running'?'处理中':'基础画面')+' · '+count+' / 6';
+    button.hidden=state==='single';
+    button.disabled=state==='running';
+    if(state==='running'&&$('#edit-dialog').open)tilePoll=setTimeout(()=>showTiles(work,'poll'),700);
+  }catch{
+    if(token===tileToken){button.disabled=false; label.textContent='检查失败，请稍后重试';}
+  }
+}
+$('#edit-dialog').addEventListener('close',()=>{closeAngles();tileToken++;clearTimeout(tilePoll);});
+const workLabels={yaw:'水平角',pitch:'俯仰角',hfov:'视野',title:'标题',category:'题材',location:'地点',year:'时间',description:'描述',seriesId:'所属系列',vcgLicenseUrl:'视觉中国链接',tuchongLicenseUrl:'图虫链接',panoramaMode:'全景加载方式',status:'发布状态'};
+const workValues=work=>({...work,yaw:String(work.yaw??0),pitch:String(work.pitch??0),hfov:String(work.hfov??100),status:statusOf(work),panoramaMode:work.panoramaMode||'auto'});
 function fillWork(work,values){
+  closeAngles();
   editingWork=work;$('#edit-preview').src=work.preview;$('#edit-preview').alt=work.title;
   for(const key of Object.keys(workLabels))$('#work-form').elements[key].value=values[key]??'';
+  $('#pano-editor').hidden=work.kind!=='panorama';
+  if(work.kind==='panorama'){
+    $('#rebuild-tiles').onclick=()=>showTiles(work,'refresh');
+    $('#view-published').hidden=statusOf(work)!=='published';
+    $('#view-published').href='/work/'+encodeURIComponent(work.id);
+    showTiles(work);
+  }
   $('#panorama-mode-field').hidden=$('#panorama-mode-help').hidden=work.kind!=='panorama';
   $('#work-form .extra-fields summary').textContent=work.kind==='panorama'?'图片授权与全景设置':'图片授权';
   $('#edit-credit').textContent=work.demo?'示例图片 · '+(work.credit||''):'';
@@ -526,8 +609,11 @@ $('#confirm-delete').onclick=async()=>{
     else message($('#delete-message'),e.message);
   }finally{b.disabled=false;}
 };
+let rowChanges=new Map();
 const selectedVersions=()=>Object.fromEntries(portfolio.works.filter(w=>selectedIds.has(w.id)).map(w=>[w.id,w.editVersion]));
 $('#batch-edit').onclick=()=>{batchDirty=false;batchConflict=false;batchVersions=selectedVersions();$('#batch-form').reset();
+  $('#row-editor').open=false;
+  rowChanges=batchRows(portfolio.works.filter(w=>selectedIds.has(w.id)),portfolio,$('#batch-rows'));
   const outside=selectedIds.size-currentWorks().filter(w=>selectedIds.has(w.id)).length;
   $('#batch-summary').textContent=outside?' 包括本页外的 '+outside+' 幅，请先核对所选作品。':'';
   for(const key of ['category','location','status','seriesId']) $('#batch-form').elements[key].disabled=true;$('#batch-title').textContent='批量编辑 '+selectedIds.size+' 幅作品';message($('#batch-message'),'');$('#batch-dialog').showModal();$('#batch-dialog .dialog-scroll').scrollTop=0;};
@@ -542,9 +628,9 @@ $('#batch-form').onsubmit=event=>{
   for(const [check,key] of [['changeCategory','category'],['changeLocation','location'],['changeStatus','status'],['changeSeries','seriesId']]){
     if(fields[check].checked)changes[key]=fields[key].value;
   }
-  if(!Object.keys(changes).length){message($('#batch-message'),'请勾选至少一个需要修改的字段');return;}
+  if(!Object.keys(changes).length&&!rowChanges.size){message($('#batch-message'),'请勾选至少一个需要修改的字段');return;}
   if(batchConflict&&!confirm('所选作品已更新。确认对 '+selectedIds.size+' 幅作品应用当前勾选的修改？'+(changes.status==='published'?'这些作品将全部公开。':'')))return;
-  const payload={ids:[...selectedIds],changes,versions:batchVersions};
+  const payload={ids:[...selectedIds],changes,rows:Object.fromEntries(rowChanges),versions:batchVersions};
   return saveWorks(true,()=>api('/api/works/batch',json('PATCH',payload)));
 };
 const settingsForm=$('#settings-form');
@@ -572,6 +658,7 @@ function applySettings(merged){
   mountPreview(portfolio);
 }
 function settingsStatus(){
+  $('#contact-help').hidden=acceptsEnquiries(readSettings());
   $('#settings-dirty').textContent=settingsSaving?'正在保存…':settingsDirty?'有未保存的修改':'设置已保存';
 }
 settingsForm.oninput=()=>{
@@ -606,7 +693,14 @@ settingsForm.onsubmit=async e=>{
     settingsStatus();
   }
 };
-function clearQueue() { for(const item of queue) URL.revokeObjectURL(item.url);queue=[]; }
+let comparison=0;
+function clearQueue() {
+  comparison++;
+  $('#compare-result').hidden=true;
+  $('#compare-library').disabled=false;
+  for(const item of queue) URL.revokeObjectURL(item.url);
+  queue=[];
+}
 const uploadForm=$('#upload-form'), dateField=uploadForm.elements.year;
 const exifToggle=$('#read-date'), progressSummary=$('#upload-summary');
 const startUpload=$('#start-upload'),retryUploads=make('button','secondary');
@@ -629,7 +723,7 @@ uploadForm.addEventListener('keydown',event=>{
   }
 });
 $('#upload-options').after(make('p','field-help upload-policy',
-  '统一设置只用于新上传。继续上传和重试时，沿用首次的发布状态、题材、地点和系列。'));
+  '统一设置只用于新上传。继续上传和重试时，沿用首次发布状态和默认资料，可逐张覆盖题材、地点及系列。'));
 const issueFilter = $('#queue-issues');
 const isIssue = item => item.state === 'error' || item.state === 'paused';
 const showingIssues = () => issueFilter.getAttribute('aria-pressed') === 'true';
@@ -659,6 +753,9 @@ $('#new-work').onclick=()=>{
 let inspections=Promise.resolve();
 function chooseFiles(files) {
   if(uploading||refreshingGallery)return;
+  comparison++;
+  $('#compare-library').disabled=false;
+  $('#compare-result').hidden=true;
   filterQueue(false);
   const {added,invalid,oversize,overflow}=selectUploadFiles(files,queue.length);
   for (const file of added) {
@@ -666,7 +763,18 @@ function chooseFiles(files) {
     queue.push(item);
     inspections=inspections.then(async()=>{
       if(!queue.includes(item))return;
-      item.meta=await inspectPhoto(file);
+      const metadata=await inspectPhoto(file);
+      try{
+        const bitmap=await createImageBitmap(file,{resizeWidth:90,resizeHeight:80,resizeQuality:'high'});
+        item.signature=signature(bitmap);
+        bitmap.close();
+        let match=queue.find(other=>other!==item&&similar(other.signature,item.signature))?.title;
+        if(!match)for(const thumb of document.querySelectorAll('.admin-card-frame img')){
+          if(thumb.naturalWidth&&similar(signature(thumb),item.signature)){match=thumb.alt;break;}
+        }
+        if(match)item.similar=match;
+      }catch{ /* Unsupported formats still go through the normal upload validation. */ }
+      item.meta=metadata;
       if(queue.includes(item)){item.refreshMeta();updateSummary();}
     }).catch(()=>{item.meta={};if(queue.includes(item))updateSummary();});
   }
@@ -704,7 +812,52 @@ function updateSummary(){
   $('#organize-batch').hidden=uploading || !done || done!==queue.length;
   $('#photo-input').disabled=uploading||queue.length>=100;
 }
+// Full-library matching is explicit: never fetch an entire private library
+// merely because the user selected a file. Process thumbnails sequentially.
+$('#compare-library').onclick=async()=>{
+  const button=$('#compare-library'),result=$('#compare-result');
+  const ticket=++comparison;
+  button.disabled=true;
+  result.hidden=false;
+  result.textContent='正在读取所选照片…';
+  await inspections;
+  const works=portfolio.works.slice(),items=queue.filter(item=>item.signature&&item.state!=='done');
+  let missed=0;
+  try{
+    for(const [index,work] of works.entries()){
+      if(ticket!==comparison||uploading||!items.length)return;
+      result.textContent='正在比对图库 '+(index+1)+' / '+works.length;
+      try{
+        const image=new Image();
+        image.src=work.preview;
+        await image.decode();
+        if(ticket!==comparison)return;
+        const pixels=signature(image);
+        for(const item of items){
+          if(!item.similar&&similar(pixels,item.signature)){
+            item.similar=work.title;
+            item.refreshMeta();
+          }
+        }
+      }catch{missed++;}
+    }
+  }finally{
+    if(ticket===comparison){
+      result.textContent=uploading?'已停止比对。':!items.length?'没有可比对的待上传照片。':
+        '已比对 '+items.length+' 张，发现 '+items.filter(i=>i.similar).length+' 张可能相似。请人工核对。'+(missed?'有 '+missed+' 张缩略图无法读取。':'');
+      button.disabled=false;
+    }
+  }
+};
+$('#queue-compact').onclick=()=>{
+  const show=queue.some(item=>!item.expanded);
+  for(const item of queue)item.expand(show);
+  $('#queue-compact').textContent=show?'收起全部资料':'展开全部资料';
+};
 function renderQueue(){
+  $('#compare-library').hidden=uploading||!queue.length||!portfolio.works.length;
+  $('#queue-compact').hidden=!queue.length;
+  $('#queue-compact').textContent=queue.every(item=>item.expanded)?'收起全部资料':'展开全部资料';
   $('#upload-queue').replaceChildren(...queue.map(item=>{
     const row=make('div','upload-row'),img=make('img');
     img.loading='lazy';img.decoding='async';img.src=item.url;img.alt='';
@@ -729,7 +882,15 @@ function renderQueue(){
     date.maxLength=20;date.placeholder='拍摄日期（选填）';date.setAttribute('aria-label','拍摄日期：'+item.file.name);
     date.oninput=()=>{item.dateOverride=date.value;};
     const reset=make('button','quiet',item.original?'恢复原默认':'跟随默认');reset.type='button';
-    reset.onclick=()=>{delete item.dateOverride;kind.value='';kind.onchange();};
+    const {container,inputs}=metadataInputs(portfolio,item.overrides||{},(key,value)=>{
+      item.overrides??={};
+      if(value===undefined)delete item.overrides[key];else item.overrides[key]=value;
+    },item.file.name,true);
+    reset.onclick=()=>{
+      delete item.dateOverride;delete item.overrides;
+      for(const input of Object.values(inputs))input.value='';
+      kind.value='';kind.onchange();
+    };
     item.refreshMeta=()=>{
       const m=item.meta;
       const values=item.state==='done'?item.fields:uploadFields(item,defaults(),exifToggle.checked);
@@ -738,9 +899,10 @@ function renderQueue(){
       kind.options[0].textContent=(item.original?'原默认':'统一')+' · '+(base.kind==='panorama'?'全景':'照片');
       if(item.state==='done')kind.value=values.kind;
       hint.textContent = m?.panorama && values.kind !== 'panorama' ? '2:1 · 请确认类型' : '';
+      if(item.similar)hint.textContent+=' 画面相似：'+item.similar;
       meta.textContent=m?[m.width&&m.height?m.width+' × '+m.height:'',m.panorama?'疑似 2:1 全景，请确认类型':'',m.date?'EXIF '+m.date:'',m.equipment].filter(Boolean).join(' · ') || '无可用拍摄信息':'读取拍摄信息…';
     };
-    for(const control of [title,kind,date,reset])control.disabled=uploading||item.state==='done'||!!item.retired;
+    for(const control of [title,kind,date,reset,...Object.values(inputs)])control.disabled=uploading||item.state==='done'||!!item.retired;
     reset.hidden=item.state==='done'||!!item.retired;
     const toggle=make('button','queue-toggle');
     toggle.type='button';
@@ -768,6 +930,7 @@ function renderQueue(){
     title.addEventListener('input',()=>{name.textContent=title.value || item.file.name;});
     options.append(kind,date,reset);
     content.append(title,meta,options);
+    if(item.state!=='done')content.append(container);
 
     const saved=item.state==='done'?item.fields:item.original;
     if(saved){
