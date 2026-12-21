@@ -31,23 +31,69 @@ export function metadataInputs(portfolio, values, change, label, overrides=false
 
 export function batchRows(works,portfolio,container){
   const rows=new Map();
-  container.replaceChildren(...works.map(work=>{
+  const tools=document.createElement('div'),list=document.createElement('div');
+  tools.className='row-tools';
+  tools.innerHTML='<input type="search" placeholder="搜索标题或地点" aria-label="逐张查找作品">'+
+    '<button type="button" class="quiet" aria-pressed="false">只看已修改</button>'+
+    '<select aria-label="跳至作品组"></select><span role="status"></span>';
+  const search=tools.querySelector('input'),modified=tools.querySelector('button');
+  const group=tools.querySelector('select'),status=tools.querySelector('span');
+  const limit=6;
+  let matches=works;
+  const count=()=>{status.textContent=matches.length+' 幅 · 已修改 '+rows.size+' 幅';};
+  const render=()=>{
+    const offset=Number(group.value)||0;
+    list.replaceChildren(...matches.slice(offset,offset+limit).map(makeRow));
+    if(!matches.length)list.textContent='没有符合条件的作品。';
+    count();
+  };
+  function filter(){
+    const q=search.value.trim().toLowerCase();
+    const changed=modified.getAttribute('aria-pressed')==='true';
+    matches=works.filter(w=>{
+      const patch=rows.get(w.id);
+      return (!changed || patch) && [w.title,w.location,patch?.title,patch?.location]
+        .some(text=>text?.toLowerCase().includes(q));
+    });
+    group.replaceChildren();
+    for(let i=0;i<matches.length;i+=limit){
+      group.append(new Option('第 '+(i+1)+'–'+Math.min(matches.length,i+limit)+' 幅',String(i)));
+    }
+    group.hidden=matches.length<=limit;
+    render();
+  }
+  search.oninput=filter;
+  search.onkeydown=event=>{if(event.key==='Enter')event.preventDefault();};
+  group.onchange=render;
+  modified.onclick=()=>{
+    modified.setAttribute('aria-pressed',String(modified.getAttribute('aria-pressed')!=='true'));
+    filter();
+  };
+  tools.hidden=works.length<=limit;
+  container.replaceChildren(tools,list);
+  filter();
+  return rows;
+
+  function makeRow(work){
+    const values={...work,...rows.get(work.id)};
     const row=document.createElement('div');
     row.className='batch-row';
     const img=document.createElement('img');
     img.src=work.preview;img.loading='lazy';img.alt='';
     const title=document.createElement('input');
-    title.value=work.title;title.maxLength=80;title.setAttribute('aria-label','作品标题 · '+work.title);
+    title.value=values.title;title.maxLength=80;title.setAttribute('aria-label','作品标题 · '+work.title);
     const change=(key,value)=>{
       const patch=rows.get(work.id)||{};
       if(value===(work[key]??''))delete patch[key];else patch[key]=value;
       if(Object.keys(patch).length)rows.set(work.id,patch);else rows.delete(work.id);
+      row.classList.toggle('is-changed',rows.has(work.id));
+      count();
     };
     title.oninput=()=>change('title',title.value);
-    row.append(img,title,metadataInputs(portfolio,work,change,work.title).container);
+    row.classList.toggle('is-changed',rows.has(work.id));
+    row.append(img,title,metadataInputs(portfolio,values,change,work.title).container);
     return row;
-  }));
-  return rows;
+  }
 }
 
 // Compare only local pixels. No file names, hashes or suggestions leave the browser.

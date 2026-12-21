@@ -311,6 +311,7 @@ function renderWorks() {
   $('#filter-toggle').textContent=count?'筛选 · '+count:'筛选';
   $('#reset-query').hidden=review || !(count || $('#work-search').value);
   $('#filter-result').textContent=(review?'所选 ':'共 ')+filtered.length+' 幅';
+  $('#select-filtered').disabled=!filtered.length;
   $('#page-info').textContent='第 '+pageNumber+' / '+pages+' 页';
   $('#previous-page').disabled=pageNumber===1;$('#next-page').disabled=pageNumber===pages;
   const custom=sort.value==='custom'&&!review;
@@ -366,6 +367,7 @@ function renderWorks() {
     });
     const more=action(actions,'更多',()=>showDetails(work,uses,group));
     more.title='作品详情、前台预览与排序';
+    for(const button of actions.children)button.setAttribute('aria-label',button.textContent+' '+work.title);
     if(custom){
       card.draggable=true;
       card.ondragstart=e=>{dragId=work.id;e.dataTransfer.setData('text/plain',work.id);e.dataTransfer.effectAllowed='move';};
@@ -414,6 +416,7 @@ sort.onchange=()=>{remember();refreshResults();};
 $('#reset-order').onclick=()=>{if(confirm('恢复本机默认顺序？')){order=[];remember();refreshResults();}};
 $('#select-filtered').onclick=()=>{
   const matches=filteredWorks();
+  if(!matches.length)return;
   const next=new Set([...selectedIds,...matches.map(w=>w.id)]);
   if(next.size>200)return toast('每次最多选择 200 幅，请缩小筛选范围');
   selectedIds=next;anchor=null;renderWorks();
@@ -451,8 +454,9 @@ for (const button of document.querySelectorAll('[data-tab]')) button.onclick=()=
 function hasUnsaved() { return journalDirty() || lifecycleDirty() || studioDirty() || settingsDirty || settingsSaving || saving || editDirty || batchDirty || uploading || queue.some(i=>i.state!=='done'); }
 window.addEventListener('beforeunload',e=>{if(hasUnsaved()){e.preventDefault();e.returnValue='';}});
 $('#logout').onclick=async()=>{if(hasUnsaved()&&!confirm('还有未保存的修改或未完成的上传，确定退出？'))return;try{await api('/api/logout',json('POST',{}));settingsDirty=editDirty=batchDirty=false;queue=[];try{sessionStorage.removeItem(locationKey);}catch{}location.reload();}catch(e){toast(e.message);}};
-let tilePoll, tileToken=0, angleView, viewerScript;
+let tilePoll, tileToken=0, angleView, viewerScript, angleToken=0;
 function closeAngles(){
+  angleToken++;
   angleView?.destroy();
   angleView=null;
   $('#angle-canvas').hidden=$('#angle-apply').hidden=true;
@@ -476,20 +480,23 @@ $('#angle-preview').onclick=async()=>{
   const work=editingWork;
   const help=$('#angle-help'),fields=$('#work-form').elements;
   closeAngles();
+  const ticket=angleToken;
   help.textContent='正在准备视角预览…';
   try{
     await loadAngleTools();
-    if(work!==editingWork||!$('#edit-dialog').open)return;
+    if(ticket!==angleToken||work!==editingWork||!$('#edit-dialog').open)return;
     const canvas=$('#angle-canvas');
     canvas.hidden=false;
     angleView=window.pannellum.viewer(canvas,{type:'equirectangular',panorama:work.preview,autoLoad:true,showControls:false,
       yaw:+fields.yaw.value,pitch:+fields.pitch.value,hfov:+fields.hfov.value,minHfov:40,maxHfov:120});
     angleView.on('load',()=>{
+      if(ticket!==angleToken)return;
+      canvas.scrollIntoView({block:'center'});
       help.textContent='拖动或缩放预览图，选好角度后点击使用并保存作品。';
       $('#angle-apply').hidden=false;
     });
-    angleView.on('error',()=>{help.textContent='无法显示预览，仍可手动输入角度。';});
-  }catch{help.textContent='无法显示预览，仍可手动输入角度。';}
+    angleView.on('error',()=>{if(ticket===angleToken)help.textContent='无法显示预览，仍可手动输入角度。';});
+  }catch{if(ticket===angleToken)help.textContent='无法显示预览，仍可手动输入角度。';}
 };
 $('#angle-apply').onclick=()=>{
   if(!angleView)return;
@@ -526,6 +533,13 @@ function fillWork(work,values){
   for(const key of Object.keys(workLabels))$('#work-form').elements[key].value=values[key]??'';
   $('#pano-editor').hidden=work.kind!=='panorama';
   if(work.kind==='panorama'){
+    const mode=$('#work-form').elements.panoramaMode;
+    mode.onchange=()=>{
+      const tiles=mode.value==='tiles' || (mode.value==='auto' && work.width>=4096);
+      $('#panorama-mode-help').textContent=(mode.value==='auto'?'自动按尺寸选择。':'')+
+        (tiles?'先显示完整六面，再按视角加载高清细节。':'整图加载，无需生成切片。');
+    };
+    mode.onchange();
     $('#rebuild-tiles').onclick=()=>showTiles(work,'refresh');
     $('#view-published').hidden=statusOf(work)!=='published';
     $('#view-published').href='/work/'+encodeURIComponent(work.id);
@@ -618,7 +632,7 @@ $('#batch-edit').onclick=()=>{batchDirty=false;batchConflict=false;batchVersions
   $('#batch-summary').textContent=outside?' 包括本页外的 '+outside+' 幅，请先核对所选作品。':'';
   for(const key of ['category','location','status','seriesId']) $('#batch-form').elements[key].disabled=true;$('#batch-title').textContent='批量编辑 '+selectedIds.size+' 幅作品';message($('#batch-message'),'');$('#batch-dialog').showModal();$('#batch-dialog .dialog-scroll').scrollTop=0;};
 for(const [check,key] of [['changeCategory','category'],['changeLocation','location'],['changeStatus','status'],['changeSeries','seriesId']]) $('#batch-form').elements[check].onchange=()=>{$('#batch-form').elements[key].disabled=!$('#batch-form').elements[check].checked;};
-$('#batch-form').oninput=()=>{batchDirty=true;};
+$('#batch-form').oninput=event=>{if(!event.target.closest('.row-tools'))batchDirty=true;};
 function closeBatch(){if(saving)return;if(batchDirty&&!confirm('放弃未应用的批量修改？'))return;batchDirty=false;$('#batch-dialog').close();}
 for(const b of document.querySelectorAll('.close-batch')) b.onclick=closeBatch;
 $('#batch-dialog').addEventListener('cancel',e=>{e.preventDefault();closeBatch();});
@@ -747,7 +761,7 @@ $('#jump-queue').onclick = () => {
 };
 const defaults=()=>({year:dateField.value,kind:$('#work-kind').value});
 $('#new-work').onclick=()=>{
-  clearQueue();uploadForm.reset();$('#upload-options').disabled=false;$('#pano-upload-help').hidden=true;
+  clearQueue();uploadForm.reset();$('#upload-options').disabled=false;updateDefaults();
   message($('#upload-message'),'');renderQueue();$('#upload-dialog').showModal();$('#upload-dialog .dialog-scroll').scrollTop=0;
 };
 let inspections=Promise.resolve();
@@ -787,7 +801,9 @@ $('#photo-input').onchange=e=>{chooseFiles(e.target.files);e.target.value='';};
 $('#upload-zone').ondragover=e=>e.preventDefault();
 $('#upload-zone').ondrop=e=>{e.preventDefault();chooseFiles(e.dataTransfer.files);};
 function updateDefaults(){
-  $('#pano-upload-help').hidden=$('#work-kind').value!=='panorama';
+  const panorama=$('#work-kind').value==='panorama';
+  $('#pano-upload-help').hidden=!panorama;
+  $('#photo-ratio-help').hidden=panorama;
   for(const item of queue)if(item.state==='pending')item.refreshMeta();
 }
 $('#work-kind').onchange=exifToggle.onchange=dateField.oninput=updateDefaults;
@@ -900,7 +916,7 @@ function renderQueue(){
       if(item.state==='done')kind.value=values.kind;
       hint.textContent = m?.panorama && values.kind !== 'panorama' ? '2:1 · 请确认类型' : '';
       if(item.similar)hint.textContent+=' 画面相似：'+item.similar;
-      meta.textContent=m?[m.width&&m.height?m.width+' × '+m.height:'',m.panorama?'疑似 2:1 全景，请确认类型':'',m.date?'EXIF '+m.date:'',m.equipment].filter(Boolean).join(' · ') || '无可用拍摄信息':'读取拍摄信息…';
+      meta.textContent=m?[m.width&&m.height?m.width+' × '+m.height:'',m.panorama && values.kind!=='panorama'?'疑似 2:1 全景，请确认类型':'',m.date?'EXIF '+m.date:'',m.equipment].filter(Boolean).join(' · ') || '无可用拍摄信息':'读取拍摄信息…';
     };
     for(const control of [title,kind,date,reset,...Object.values(inputs)])control.disabled=uploading||item.state==='done'||!!item.retired;
     reset.hidden=item.state==='done'||!!item.retired;
@@ -947,7 +963,8 @@ function renderQueue(){
       remove.setAttribute('aria-label','移除 '+item.file.name);
       if(item.state==='error'&&!item.retired){
         const duplicate=!!item.duplicate;
-        action(controls,duplicate?'仍要另存一份':'重试',()=>runUploads([item],duplicate),'secondary');
+        const again=action(controls,duplicate?'仍要另存一份':'重试',()=>runUploads([item],duplicate),'secondary');
+        again.setAttribute('aria-label',again.textContent+' '+item.file.name);
       }
     }
     if(controls.childElementCount)content.append(controls);

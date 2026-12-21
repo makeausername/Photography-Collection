@@ -1,19 +1,6 @@
-// The multires "load" event means WebGL is initialized, not that a tile was drawn.
-const rad = Math.PI / 180;
-function painted(view) {
-  const renderer = view.getRenderer();
-  const canvas = renderer.getCanvas();
-  const gl = canvas.getContext('experimental-webgl');
-  if (!gl || gl.isContextLost() || !canvas.width || !canvas.height) return false;
-  renderer.render(view.getPitch()*rad, view.getYaw()*rad, view.getHfov()*rad, {});
-  const pixel = new Uint8Array(4);
-  return [[.5,.5],[.1,.5],[.9,.5],[.5,.1],[.5,.9]].every(([x,y]) => {
-    gl.readPixels(Math.floor(canvas.width*x), Math.floor(canvas.height*y), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-    return pixel[3] && (pixel[0] !== 1 || pixel[1] !== 2 || pixel[2] !== 3);
-  });
-}
+import { readMedia, tileStream } from './panorama-stream.js';
 
-export function mountPanorama(stage, work, poster) {
+export function mountPanorama(stage, work, poster, initialConfig, onReady, preloaded) {
   const life = new AbortController();
   const on = (node, event, fn, opts={}) => node.addEventListener(event, fn, {...opts,signal:life.signal});
   const node = (tag, cls, label='') => {
@@ -32,7 +19,7 @@ export function mountPanorama(stage, work, poster) {
   poster.classList.add('pano-poster');
   poster.loading='eager';
   stage.append(canvas,poster,status,hint,controls);
-  let instance, request, timer, probe, fade, generation=0, ready=false, observer;
+  let instance, request, timer, probe, fade, generation=0, ready=false, stream, paused=false;
   const {yaw=0,pitch=0,hfov=stage.clientWidth<stage.clientHeight?78:100}=work;
   const resize=()=>instance?.resize();
   const dimensions = new ResizeObserver(resize);
@@ -102,7 +89,7 @@ export function mountPanorama(stage, work, poster) {
     generation++;
     start=tap=null;
     stopTimers();
-    observer?.disconnect();
+    stream=null;
     request?.abort();
     instance?.destroy();
     instance=null;
@@ -123,6 +110,7 @@ export function mountPanorama(stage, work, poster) {
     status.classList.remove('detail-warning');
     ready=false;
     poster.hidden=false;
+    canvas.style.pointerEvents='none';
     hint.hidden=true;
     actions.forEach(b=>b.disabled=true);
     controls.hidden=false;
@@ -143,41 +131,34 @@ export function mountPanorama(stage, work, poster) {
         button('重新加载',()=>load()));
       if(!simple)status.append(button('普通模式',()=>load(true)));
     }
-    timer=setTimeout(failed,15000);
+    timer=setTimeout(failed,30000);
     try {
       let config;
       if(simple) config={type:'equirectangular',panorama:work.preview};
-      else {
-        const res=await fetch('/api/panorama/'+encodeURIComponent(work.id),{signal:request.signal});
-        if(!res.ok)throw Error();
-        config=await res.json();
-      }
+      else config=initialConfig || await readMedia('/api/panorama/'+encodeURIComponent(work.id),
+        request.signal,response=>response.json());
       if(ticket!==generation)return;
-      if(config.multiRes && window.PerformanceObserver){
-        const prefix=location.origin+'/panorama/'+encodeURIComponent(work.id)+'/';
-        observer=new PerformanceObserver(list=>{
-          const errors=list.getEntries().filter(entry=>entry.name.startsWith(prefix)&&entry.responseStatus>=400);
-          if(errors.some(entry=>entry.name.startsWith(prefix+'1/')))return failed();
-          if(errors.length&&!degraded){degraded=true;detailWarning();}
-        });
-        observer.observe({entryTypes:['resource']});
+      if(config.multiRes){
+        stream=tileStream({preloaded,signal:request.signal,onBaseError:failed,
+          onDetailError(){if(!degraded){degraded=true;detailWarning();}}});
+        stream.pause(paused);
       }
-      instance=window.pannellum.viewer(canvas,{...config, autoLoad:true,showControls:false,
+      instance=window.pannellum.viewer(canvas,{...config, scheduleTiles:stream?.schedule, autoLoad:true,showControls:false,
         yaw,pitch,hfov,minHfov:40,maxHfov:120,mouseZoom:true,doubleClickZoom:false,
         backgroundColor:[1/255,2/255,3/255],compass:false});
       instance.on('error',()=>queueMicrotask(failed));
       function checkFrame(){
         if(ticket!==generation)return;
-        try{
-          if(config.multiRes && !painted(instance)){
-            probe=setTimeout(checkFrame,160);
-            return;
-          }
-        }catch{return failed();}
+        if(stream && !stream.ready){
+          probe=setTimeout(checkFrame,50);
+          return;
+        }
         clearTimeout(timer);
         requestAnimationFrame(()=>{
           if(ticket!==generation)return;
+          canvas.style.pointerEvents='';
           ready=true;
+          onReady?.();
           const surface=instance.getRenderer()?.getCanvas();
           if(surface)surface.addEventListener('webglcontextlost',failed,{once:true,signal:request.signal});
           poster.hidden=status.hidden=true;
@@ -193,7 +174,7 @@ export function mountPanorama(stage, work, poster) {
     }catch{failed();}
   }
   load();
-  return {resize,destroy(){
+  return {resize,get ready(){return ready;},pause(value){paused=value;stream?.pause(value);},destroy(){
     life.abort();
     dimensions.disconnect();
     leave();

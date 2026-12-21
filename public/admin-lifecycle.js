@@ -19,7 +19,7 @@ function renderTrash(){
     const description=node('div'),days=Math.max(0,Math.ceil((Date.parse(work.deletedAt)+30*86400000-Date.now())/86400000));
     description.append(node('h3',work.title),node('p',`${work.status==='draft'?'未发布':'原为已发布'} · ${days?days+' 天后清理':'等待清理'}`,'field-help'));
     const actions=node('div',undefined,'storage-actions');
-    for(const permanent of [false,true]){const b=node('button',permanent?'彻底删除':'恢复',permanent?'danger':'secondary');b.disabled=busy;b.onclick=()=>trashAction(work,permanent);actions.append(b);}
+    for(const permanent of [false,true]){const b=node('button',permanent?'彻底删除':'恢复',permanent?'danger':'secondary');b.disabled=busy;b.setAttribute('aria-label',b.textContent+' '+work.title);b.onclick=()=>trashAction(work,permanent);actions.append(b);}
     row.append(img,description,actions);target.append(row);
   }
   if(!target.children.length)target.append(node('p','回收站是空的。','empty-library'));
@@ -83,12 +83,12 @@ function renderBackups(state){
     row.append(meta);
     if(!item.localRemoved){
       const link=node('a','下载备份 ↓','text-link');
-      link.href='/api/admin/backups/'+encodeURIComponent(item.name)+'/download';row.append(link);
+      link.setAttribute('aria-label','下载备份 '+date(item.createdAt));link.href='/api/admin/backups/'+encodeURIComponent(item.name)+'/download';row.append(link);
     }else row.append(node('span','请从异地取回','field-help'));
     row.append(checksum);history.append(row);
   }
   if(!state.records.length)history.append(node('p','还没有备份记录。','field-help'));
-  clearTimeout(poll);if(state.running&&!document.hidden&&!$('#storage-panel').hidden)poll=setTimeout(loadBackups,2000);
+  clearTimeout(poll);if((state.running||state.firstPending)&&!document.hidden&&!$('#storage-panel').hidden)poll=setTimeout(loadBackups,state.running?2000:15000);
 }
 async function loadBackups(){
   if(planSaving)return;
@@ -109,7 +109,7 @@ export function mountLifecycle(next){
   const modeLabel=node('label','备份内容'),mode=node('select');mode.name='mode';for(const [v,t]of [['portable','完整备份 · 包含全部图片'],['references','轻量备份 · 仅资料和云端图片引用']]){const o=node('option',t);o.value=v;mode.append(o);}modeLabel.append(mode);
   const keepLabel=node('label','其中在本地保留'),keep=node('input');keep.name='keepLocal';keep.type='number';keep.min=1;keep.max=30;keep.value=7;keep.required=true;keepLabel.append(keep);
   form.querySelector('button').before(modeLabel,keepLabel,node('p','轻量备份仅适用于全部图片已迁入 OSS 的作品库。系统保留备份引用的图片，过期后再清理；请勿在云控制台手动删除这些文件。','field-help'));
-  const guide=node('details',undefined,'backup-guidance');guide.append(node('summary','异地备份与恢复方法'),node('p','在服务器私有配置中填写备份专用 OSS Bucket 与密钥，重启后自动启用同步。同步成功后才清理旧副本。恢复时下载备份、保存校验值，在新目录运行恢复命令。具体步骤见仓库《备份与恢复.md》。'));$('#backup-history').after(guide);
+  const guide=node('details',undefined,'backup-guidance');guide.append(node('summary','异地备份与恢复方法'),node('p','在服务器私有配置 .deployment/compose.override.yaml 中设置备份专用 OSS 地域、Bucket 和密钥。更新服务后执行一次备份，确认最近一份已同步。同步成功后才清理旧副本。恢复时下载备份、保存校验值，在新目录运行恢复命令。具体步骤见仓库《备份与恢复.md》。'));$('#backup-history').after(guide);
   for(const control of form.elements)control.disabled=true;
   loadBackups();
   $('#open-trash').onclick=async()=>{$('#trash-message').textContent='';try{const result=await context.api('/api/admin/trash');context.portfolio.trash=result.works;renderTrash();$('#trash-dialog').showModal();}catch(error){context.toast(error.message);}};

@@ -17,8 +17,11 @@ export function backupSummary(data) {
   const local=records.filter(item=>!item.localRemoved);
   const remote=records.filter(item=>item.offsite);
   const enabled=data.settings.enabled;
-  const summary=data.running?'备份进行中':data.lastError?'最近一次失败':!enabled?'自动备份已关闭':!data.lastSuccess?'等待首次备份':'自动备份已开启';
-  return {summary,localCount:local.length,remoteCount:remote.length,
+  const synced=!!data.offsite && !!records[0]?.offsite &&
+    ['region','bucket','prefix'].every(key=>data.offsite[key]===records[0].offsite[key]);
+  const remoteStatus=!data.offsite?'未配置':synced?'最近一份已同步':'等待同步';
+  const summary=data.running?'备份进行中':data.lastError?'最近一次失败':!enabled?'自动备份已关闭':data.firstPending?'空闲后首次备份':!data.lastSuccess?'等待首次备份':'自动备份已开启';
+  return {summary,remoteStatus,synced,localCount:local.length,remoteCount:remote.length,
     localBytes:local.reduce((sum,item)=>sum+item.bytes,0),
     warning:!data.running && (!!data.lastError || !enabled || !data.lastSuccess)};
 }
@@ -32,10 +35,14 @@ export function renderBackupHealth(data) {
   const health=backupSummary(data);
   const state=labelValue('备份计划',health.summary, data.settings.enabled?'下次 '+dateText(data.nextRun):'可手动备份');
   if(health.warning)state.classList.add('needs-review');
+  const remote=labelValue('异地副本',health.remoteStatus,!data.offsite?'请配置独立 OSS 或下载副本到其他设备':
+    health.synced?'已记录 '+health.remoteCount+' 份副本':'当前目标尚未同步最新备份');
+  if(!health.synced)remote.classList.add('needs-review');
+  if(data.firstPending && !data.running)state.lastElementChild.textContent='停止写入满 1 分钟后，下一轮检查时启动';
   $('#backup-health').replaceChildren(state,
     labelValue('上次成功 · 北京时间',dateText(data.lastSuccess),data.records[0]?.mode==='references'?'轻量备份，恢复需要云端图片':data.records.length?'完整备份，含作品图片':'尚无备份记录'),
     labelValue('本地留存',health.localCount+' 份', formatBytes(health.localBytes)+' · 按备份记录统计'),
-    labelValue('异地副本',data.offsite?'已配置':'未配置',health.remoteCount?'已记录 '+health.remoteCount+' 份副本':'暂无异地副本记录'));
+    remote);
 }
 function meter(label,used,total) {
   const line=element('div','space-line');

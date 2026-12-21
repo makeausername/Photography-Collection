@@ -64,7 +64,7 @@ let portfolio;
 export function setLibrary(data) { portfolio = data; }
 
 // The existing forms keep their own validation, autosave and submit handlers.
-export function bindPicker(select, title) {
+export function bindPicker(select, title, unavailable='') {
   select.hidden = true;
   // An unmatched value looks empty but is omitted entirely by FormData.
   if(select.selectedIndex<0 && select.options[0]?.value==='')select.selectedIndex=0;
@@ -75,6 +75,14 @@ export function bindPicker(select, title) {
     select.after(trigger);
   }
   trigger.setAttribute('aria-haspopup','dialog');
+  trigger.disabled=!!unavailable;
+  trigger.classList.toggle('picker-unavailable',!!unavailable);
+  if(unavailable){
+    trigger.textContent=unavailable;
+    trigger.setAttribute('aria-label',title+'，'+unavailable);
+    trigger.onclick=null;
+    return;
+  }
   const selected = portfolio.works.find(w=>w.id===select.value && w.status!=='draft');
   const label = select.selectedOptions[0]?.textContent || select.options[0]?.textContent || '选择作品';
   trigger.replaceChildren();
@@ -95,6 +103,27 @@ export function bindPicker(select, title) {
       select.dispatchEvent(new Event('change',{bubbles:true}));
       bindPicker(select,title);
     });
+  };
+}
+
+// Exclude occupied slots for both add and replace. Replacements are staged
+// locally, with the same explicit save and conflict handling as reordering.
+export function slotPicker(select,title,candidates,ids,limit,add){
+  const available=candidates.filter(w=>!ids.includes(w.id));
+  const full=ids.length>=limit;
+  const all=candidates.length && !available.length;
+  const message=all?'已选全部 '+ids.length+' 幅':!candidates.length?'暂无已发布作品':full?'已达 '+limit+' 幅上限，可在上方替换':'';
+  bindPicker(select,title,message);
+  add.disabled=!!message;
+  return (parent,current,replace)=>{
+    if(!available.length)return;
+    const change=el('button','替换','quiet replace-slot');
+    change.type='button';
+    change.setAttribute('aria-label','替换 '+current.title);
+    change.onclick=()=>openPicker('替换「'+current.title+'」',available,'','选择替换作品',id=>{
+      if(id && available.some(w=>w.id===id))replace(id);
+    });
+    parent.append(change);
   };
 }
 
@@ -127,7 +156,7 @@ export function openPicker(title, works, initial, fallback, apply) {
   const update = ()=>{
     const chosenWork = works.find(w=>w.id===chosen);
     find('footer span').textContent = chosenWork?.title || (!chosen ? fallback : '请重新选择');
-    find('.picker-done').disabled = !!chosen && !chosenWork;
+    find('.picker-done').disabled = chosen ? !chosenWork : !initial;
     for(const button of grid.querySelectorAll('[data-id]')) button.setAttribute('aria-pressed',String(button.dataset.id===chosen));
   };
   const render = ()=>{
@@ -155,7 +184,11 @@ export function openPicker(title, works, initial, fallback, apply) {
       offset += batch.length;
       if(offset < results.length) {
         const load = el('button','加载更多作品','secondary picker-load');
-        load.onclick = ()=>{load.remove();append();};
+        load.onclick = ()=>{
+          const start=offset;
+          load.remove();append();
+          grid.children[start]?.focus({preventScroll:true});
+        };
         grid.append(load);
       }
       update();

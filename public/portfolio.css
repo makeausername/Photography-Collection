@@ -388,8 +388,8 @@
 .clear-filters { align-self:end; color:var(--ink); min-height:44px; background:none; border:0; text-decoration:underline; text-underline-offset:4px }
 @media(max-width:650px){ .related-works > div { grid-template-columns:1fr } }
 
-.viewer-dialog .viewer-stage.photo-zoomed { display:block; overflow:auto; cursor:zoom-out; overscroll-behavior:contain }
-.viewer-dialog .viewer-stage.photo-zoomed > img { max-width:none; width:200%; height:200%; touch-action:pan-x pan-y pinch-zoom; display:block }
+.viewer-dialog .viewer-stage.photo-zoomed { display:flex; justify-content:flex-start; align-items:flex-start; overflow:auto; cursor:zoom-out; overscroll-behavior:contain }
+.viewer-dialog .viewer-stage.photo-zoomed > img { max-width:none; max-height:none; flex:none; margin:auto; touch-action:pan-x pan-y pinch-zoom; display:block }
 .viewer-navigation .photo-zoom { min-width:48px; padding-inline:6px; font-size:13px }
 @media (max-width:420px){.viewer-dialog .viewer-navigation{ gap:6px; padding-inline:4px }}
 @media (prefers-reduced-motion:no-preference) {
@@ -402,3 +402,17 @@
 .viewer-dialog :is(button,a):focus-visible { outline:2px solid white; outline-offset:2px }
 .viewer-stage .pano-status.detail-warning { inset:14px auto auto; padding:3px 10px; font-size:13px }
 .viewer-stage .pano-status.detail-warning button { border:none; text-decoration:underline }
+
+.viewer-stage .photo-poster { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none }
+.viewer-stage .image-retry { position:relative; z-index:1 }
+.viewer-busy { position:absolute; top:20%; left:50%; transform:translateX(-50%); z-index:8; padding:8px 16px; color:white; background:#101513de; pointer-events:none }
+
+.collection-page .filters {
+  --start:#000;
+  --end:#000;
+  mask-image:linear-gradient(to right,var(--start),#000 24px,#000 calc(100% - 24px),var(--end));
+}
+.collection-page .filters.more-left { --start:transparent }
+.collection-page .filters.more-right { --end:transparent }
+.collection-page .filters:has(:focus-visible) { mask-image:none }
+.browse-tools .browse-filters[open] { min-height:108px }

@@ -174,7 +174,7 @@ async function health(){
     const status=backupSummary(backup);
     row('备份计划',status.summary,status.warning);
     row('最近成功',dateText(backup.lastSuccess));
-    row('异地备份',backup.offsite?'已配置':'未配置');
+    row('异地备份',status.remoteStatus,!status.synced);
   } else row('备份状态','读取失败',true);
 }
 let refreshChart;

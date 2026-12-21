@@ -1,4 +1,5 @@
 import { acceptsEnquiries } from './contact.js';
+import { readMedia, preloadBases } from './panorama-stream.js';
 import { mountPanorama } from './panorama.js';
 import { bindPhotoSwipe } from './photo-gestures.js';
 import { track } from './insights.js';
@@ -79,6 +80,18 @@ function filterButtons(){const target=$('#filters');if(!target)return;target.hid
     revealFilter(); loadLists();
   };return b;}));
   revealFilter();
+  updateEdges();
+}
+const filterBar=$('#filters');
+function updateEdges(){
+  if(!filterBar)return;
+  filterBar.classList.toggle('more-left',filterBar.scrollLeft>1);
+  filterBar.classList.toggle('more-right',filterBar.scrollWidth-filterBar.clientWidth-filterBar.scrollLeft>1);
+}
+if(filterBar){
+  filterBar.addEventListener('scroll',updateEdges,{passive:true});
+  new ResizeObserver(updateEdges).observe(filterBar);
+  document.fonts.ready.then(updateEdges);
 }
 function revealFilter(){
   const bar=$('#filters'),active=bar?.querySelector('.active');
@@ -104,7 +117,7 @@ async function loadList(kind, firstPage = 1, restoreTo = firstPage, append = fal
     pagination.hidden = true;
     pagination.querySelector('a')?.remove();
     if (kind === 'photo') {
-      $('#photo-count').textContent = '';
+      if(!initialRender)$('#photo-count').textContent = '';
       $('#demo-note').hidden = true;
     }
     if (page === 'series') target.closest('section').hidden = false;
@@ -199,12 +212,14 @@ async function init(){
 for (const [kind,list] of Object.entries(collections)) {
   if (list.button) list.button.onclick = () => loadList(kind,list.firstPage,list.firstPage,true);
 }
-async function open(work, info = null, scope = page === 'home' ? 'featured' : 'library', prepared = null) {
+function open(work, info = null, scope = page === 'home' ? 'featured' : 'library', prepared = null) {
   resetSwipe();
   viewerRequest?.abort();
   viewerRequest = null;
   const ticket = ++viewerTicket;
   player?.destroy(); player = null;
+  const preloaded=adjacent?.take(work.id,info?.revision);
+  clearPosters();
   currentWork = work;track('view',work.id);
   if (!viewer.open) {
     lastFocus = document.activeElement;
@@ -239,41 +254,91 @@ async function open(work, info = null, scope = page === 'home' ? 'featured' : 'l
   $('#viewer-page').href = '/work/' + encodeURIComponent(work.id);
   neighbors = {};
   $('#viewer-error').hidden = true;
+  busy.hidden=true;
   if (info) setNeighbors(info);
   else requestWork(work.id, true);
   if (work.kind === 'photo') {
-    const img = prepared || image(work, false);
-    img.loading = 'eager';
-    img.onerror = () => {
-      if (ticket !== viewerTicket || !viewer.open) return;
-      const retry = el('button','image-retry','图片加载失败，点击重试');
-      retry.onclick = () => {
-        const replacement = image(work,false);
-        replacement.loading = 'eager';
-        replacement.onerror = img.onerror;
-        stage.replaceChildren(replacement);
+    const preview=prepared?null:cardPoster(work.id);
+    if(preview){
+      preview.className='photo-poster';
+      stage.append(preview);
+    }
+    function displayPhoto(img){
+      img.loading='eager';
+      img.onload=()=>{preview?.remove();sizePhoto();};
+      img.onerror=()=>{
+        if(ticket!==viewerTicket || !viewer.open)return;
+        const retry=el('button','image-retry','图片加载失败，点击重试');
+        retry.onclick=()=>{retry.remove();displayPhoto(image(work,false));};
+        img.replaceWith(retry);
       };
-      stage.replaceChildren(retry);
-    };
-    stage.append(img);
+      stage.append(img);
+      if(img.complete && img.naturalWidth)preview?.remove();
+    }
+    displayPhoto(prepared || image(work,false));
     return;
   }
-  // Reuse the visible, already protected card even when media is no-store.
-  const source=page==='work'?$('#detail-view img'):
-    [...document.querySelectorAll('.pano-card')].find(card=>card.dataset.workId===work.id)?.querySelector('img');
-  let poster=prepared;
-  if(!poster && source?.naturalWidth){
-    poster=el('canvas');
-    poster.width=source.naturalWidth;
-    poster.height=source.naturalHeight;
-    poster.getContext('2d').drawImage(source,0,0);
+  const poster=prepared || cardPoster(work.id) || image(work);
+  player=mountPanorama(stage,work,poster,info?.panorama,()=>{
+    if(ticket===viewerTicket)warmPosters();
+  },preloaded);
+}
+
+// Reuse decoded, protected pixels. Don't request the no-store card again.
+function cardSource(id){
+  if(page==='work' && id===document.body.dataset.workId)return $('#detail-view img');
+  return [...document.querySelectorAll('a[data-work-id]')].find(a=>a.dataset.workId===id && a.querySelector('img'))?.querySelector('img');
+}
+function cardPoster(id){
+  const source=cardSource(id);
+  if(!source?.naturalWidth)return;
+  const poster=el('canvas');
+  poster.width=source.naturalWidth;
+  poster.height=source.naturalHeight;
+  poster.getContext('2d').drawImage(source,0,0);
+  return poster;
+}
+
+// Only adjacent small previews, only while this viewer is open. Navigation
+// still checks publication and scope on the server before showing a frame.
+let adjacent;
+const posters=new Map();
+function clearPosters(){
+  adjacent?.stop();
+  adjacent=null;
+  for(const poster of posters.values())poster.removeAttribute('src');
+  posters.clear();
+}
+function warmPosters(){
+  if(!viewer.open || viewerRequest || currentWork.kind!=='panorama' || navigator.connection?.saveData)return;
+  if(neighbors.preload?.length && !navigator.connection?.effectiveType?.includes('2g')){
+    adjacent??=preloadBases(neighbors.preload);
   }
-  player=mountPanorama(stage,work,poster || image(work));
+  for(const id of [neighbors.next,neighbors.previous]){
+    if(!id || posters.has(id) || cardSource(id)?.naturalWidth)continue;
+    const img=el('img');
+    img.fetchPriority='low';
+    img.src='/media/'+encodeURIComponent(id)+'/preview.jpg?w=480';
+    posters.set(id,img);
+  }
+}
+function nextPoster(work){
+  const img=posters.get(work.id);
+  posters.delete(work.id);
+  if(img?.naturalWidth){img.alt=work.title;return img;}
+  const card=cardPoster(work.id);
+  if(card){img?.removeAttribute('src');return card;}
+  if(img && !img.complete){img.alt=work.title;return img;}
+  return image(work);
 }
 
 const viewer = $('#viewer-dialog'), stage = $('#viewer-stage');
 const landscape = matchMedia('(orientation:landscape) and (max-height:540px)');
 const previous = $('#viewer-previous'), next = $('#viewer-next'), retry = $('#viewer-retry');
+const busy=el('span','viewer-busy','正在切换作品…');
+busy.hidden=true;
+busy.setAttribute('role','status');
+viewer.append(busy);
 function setNeighbors(info) {
   neighbors = info;
   $('#viewer-position').textContent = info.position ? info.position+' / '+info.total : '';
@@ -285,38 +350,48 @@ async function requestWork(id, initial = false, animate = false) {
   viewerRequest?.abort();
   const request = viewerRequest = new AbortController();
   request.workId = id;
-  const timeout = setTimeout(() => request.abort(), 12000);
+  const pano=currentWork.kind==='panorama';
+  busy.hidden=initial;
+  if(!initial){adjacent?.stop();player?.pause(true);}
+  const timeout = setTimeout(() => request.abort(), pano?16500:12000);
   const p = page === 'work' ? new URLSearchParams() : params();
   if (viewerScope) p.set('scope', viewerScope);
   if (initial) setNeighbors({});
   $('#viewer-error').hidden = true;
   viewer.setAttribute('aria-busy','true');
   try {
-    const response = await fetch('/api/work/'+encodeURIComponent(id)+'?'+p, {signal:request.signal});
-    if (!response.ok) throw Error();
-    const info = await response.json();
+    const info = await readMedia('/api/work/'+encodeURIComponent(id)+'?'+p,request.signal,
+      response=>response.json(),pano?{timeout:7000}:{timeout:12000,retries:0});
     if (request !== viewerRequest || !viewer.open) return;
     if (initial) setNeighbors(info);
-    else {
+    else if(info.work.kind==='panorama'){
+      // A failed or slow poster must never block the independent six-face load.
+      open(info.work,info,viewerScope,nextPoster(info.work));
+    }else {
       // Keep the old frame and its metadata together until the next image is ready.
-      const prepared = image(info.work,info.work.kind === 'panorama');
-      if(info.work.kind==='panorama')prepared.sizes='100vw';
+      const prepared = image(info.work,false);
       prepared.loading = 'eager';
-      await Promise.race([prepared.decode(),new Promise((_,reject)=>{
-        request.signal.addEventListener('abort',reject,{once:true});
-      })]);
+      const cancel=()=>{prepared.removeAttribute('srcset');prepared.removeAttribute('src');};
+      request.signal.addEventListener('abort',cancel,{once:true});
+      try{await prepared.decode();}
+      finally{request.signal.removeEventListener('abort',cancel);}
       if (request !== viewerRequest || !viewer.open) return;
       if (animate) prepared.classList.add('manual-frame');
       open(info.work,info,viewerScope,prepared);
     }
   } catch {
     if (request !== viewerRequest || !viewer.open) return;
+    player?.pause(false);
     $('#viewer-error').hidden = false;
     retry.onclick = () => requestWork(id, initial, animate);
   } finally {
     clearTimeout(timeout);
     if (request === viewerRequest) viewerRequest = null;
-    if (!viewerRequest) viewer.removeAttribute('aria-busy');
+    if (!viewerRequest){
+      busy.hidden=true;
+      viewer.removeAttribute('aria-busy');
+      if(initial && player?.ready)warmPosters();
+    }
   }
 }
 function navigateWork(direction, animate = true) {
@@ -339,13 +414,30 @@ landscape.addEventListener('change', () => { if (viewer.open) setInfo(!landscape
 const zoomButton=el('button','photo-zoom','放大');
 zoomButton.id='photo-zoom';
 $('#viewer-page').before(zoomButton);
+function sizePhoto(){
+  const img=stage.querySelector(':scope > img:not(.pano-poster)');
+  if(!img || !viewer.classList.contains('is-photo'))return;
+  if(!stage.classList.contains('photo-zoomed')){
+    img.style.removeProperty('width');
+    img.style.removeProperty('height');
+    return;
+  }
+  const w=img.naturalWidth || currentWork.width,h=img.naturalHeight || currentWork.height;
+  if(!w || !h)return;
+  const scale=2*Math.min(stage.clientWidth/w,stage.clientHeight/h);
+  img.style.width=Math.round(w*scale)+'px';
+  img.style.height=Math.round(h*scale)+'px';
+  stage.scrollTo((stage.scrollWidth-stage.clientWidth)/2,(stage.scrollHeight-stage.clientHeight)/2);
+}
+new ResizeObserver(sizePhoto).observe(stage);
 zoomButton.onclick=()=>{
   const zoom=stage.classList.toggle('photo-zoomed');
   zoomButton.textContent=zoom?'适应':'放大';
   zoomButton.setAttribute('aria-pressed',String(zoom));
-  stage.scrollTo((stage.scrollWidth-stage.clientWidth)/2,(stage.scrollHeight-stage.clientHeight)/2);
+  sizePhoto();
 };
 stage.addEventListener('click', event => {
+  if(event.target.closest('button,a'))return;
   if(stage.classList.contains('photo-zoomed')){zoomButton.click();return;}
   if (currentWork?.kind === 'photo' && !event.target.closest('button,a') && !(window.visualViewport?.scale > 1.01))
     setImmersive(!viewer.classList.contains('immersive'));
@@ -376,6 +468,7 @@ viewer.addEventListener('close', () => {
   viewerRequest = null;
   viewer.removeAttribute('aria-busy');
   resetSwipe();
+  clearPosters();
   player?.destroy();
   player = null;
   document.body.append($('#toast'));
@@ -389,11 +482,8 @@ init().catch(error=>toast(error.message));
 
 async function mountBrowseFilters(){
   const search=$('#public-search');if(!search)return;
-  const tools=el('div','browse-tools'), directory=$('.series-directory');
-  search.before(tools);
-  tools.append(search);
-  if(directory)tools.append(directory);
-  const details=el('details','browse-filters'),summary=el('summary','','筛选与排序');details.append(summary);details.open=!!(place||year||sort);
+  const details=$('.browse-filters'),summary=details.querySelector('summary');
+  details.open=!!(place||year||sort);
   const row=el('div','browse-filter-fields');details.append(row);search.after(details);
   const clear=el('button','clear-filters','清除全部筛选');
   clear.type='button';

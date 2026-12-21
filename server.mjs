@@ -1,4 +1,6 @@
+import { gzipSync } from 'node:zlib';
 import { categoryFields } from './public/categories.js';
+import { panoramaRenderer } from './lib/panorama-renderer.mjs';
 import { offsiteBackup } from './lib/offsite-backup.mjs';
 import { mountJournal, journalEntries } from './lib/journal.mjs';
 import { panoramaConfig, panoramaTiles, warmPanoramas, viewAngles } from './lib/panorama-tiles.mjs';
@@ -49,7 +51,7 @@ function precompute(work) {
   if(work.kind==='panorama')warm(work,protectionSettings(db.settings),'fill');
 }
 let auth = existsSync(authPath) ? JSON.parse(readFileSync(authPath, 'utf8')) : null;
-const save = next => { repository.save(next); db = next; };
+const save = next => { repository.save(next); db = next; backups.noteWrite(); };
 function setPassword(password) {
   const salt = randomBytes(32).toString('hex');
   auth = { salt, hash: scryptSync(password, salt, 64).toString('hex') };
@@ -135,7 +137,21 @@ app.get('/api/work/:id', (req, res) => {
     works = queryWorks(db, { ...req.query, series: selectedSeries, kind: work.kind });
   }
   const index = works.findIndex(item => item.id === work.id);
-  res.json({ work: publicWork(work), previous: index > 0 ? works[index - 1].id : null, next: index >= 0 && index < works.length - 1 ? works[index + 1].id : null, position: index + 1, total: works.length });
+  const previous=index>0?works[index-1].id:null;
+  const next=index>=0 && index<works.length-1?works[index+1].id:null;
+  const info={work:publicWork(work),previous,next,position:index+1,total:works.length};
+  if(work.kind==='panorama'){
+    // Opaque revisions guard session-only preloads across replacement and
+    // protection changes. Only include neighbours in this published scope.
+    const revision=w=>editVersion([w.image,w.demo,w.panoramaMode,protectionSettings(db.settings)]);
+    info.panorama=panoramaConfig(work);
+    info.revision=revision(work);
+    info.preload=[next,previous].filter(Boolean).flatMap(id=>{
+      const item=db.works.find(w=>w.id===id && published(w) && w.kind==='panorama');
+      return item && panoramaConfig(item).multiRes?[{id,revision:revision(item)}]:[];
+    });
+  }
+  res.json(info);
 });
 app.put('/api/featured', admin, (req, res) => {
   if (!checkEdit(res, featuredSelection(), req.body?.editVersion)) return;
@@ -543,7 +559,17 @@ app.get('/panorama/:id/:level/:face/:x/:tile',async(req,res)=>{
  const work=db.works.find(w=>w.id===req.params.id&&w.kind==='panorama'&&published(w));
  if(!work||!/^\d+\.webp$/.test(req.params.tile))return res.sendStatus(404);
  const settings=protectionSettings(db.settings),same=()=>db.works.some(w=>w.id===work.id&&w.image===work.image&&published(w))&&JSON.stringify(protectionSettings(db.settings))===JSON.stringify(settings);
- try{const buffer=await tileImage(work,settings,{level:Number(req.params.level),face:req.params.face,x:Number(req.params.x),y:Number(req.params.tile.split('.')[0])});if(!same())return res.sendStatus(404);await deliverImage(res,buffer,'webp',same);}catch(error){res.sendStatus(error.message==='INVALID_TILE'?404:503);}
+ try{
+   const buffer=await tileImage(work,settings,{
+     level:Number(req.params.level),face:req.params.face,x:Number(req.params.x),
+     y:Number(req.params.tile.split('.')[0]),needed:()=>!res.destroyed
+   });
+   if(res.destroyed)return;
+   if(!buffer||!same())return res.sendStatus(404);
+   await deliverImage(res,buffer,'webp',same);
+ }catch(error){
+   if(!res.destroyed)res.sendStatus(error.message==='INVALID_TILE'?404:503);
+ }
 });
 app.get('/media/:id/:variant', async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
@@ -629,6 +655,13 @@ app.use('/uploads', async (req, res) => {
   const url = '/uploads' + req.path;
   if (![...db.works,...(db.trash || [])].some(work => (work.image === url || work.preview === url) && isAdmin(req))) return res.sendStatus(404);
   try {res.type(path.extname(url)).send(await storage.read(url.slice(1)));}catch {res.sendStatus(503);}
+});
+const rendererScript=panoramaRenderer();
+const compressedRenderer=gzipSync(rendererScript);
+app.get('/vendor/pannellum/portfolio.js',(req,res)=>{
+  res.vary('Accept-Encoding').type('js');
+  if(req.acceptsEncodings('gzip'))return res.set('Content-Encoding','gzip').send(compressedRenderer);
+  res.send(rendererScript);
 });
 app.use('/vendor/pannellum', express.static(path.join(root, 'node_modules/pannellum/build'), { maxAge: '1d' }));
 app.get('/admin', (req, res) => res.sendFile(path.join(root, 'public/admin.html')));

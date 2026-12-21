@@ -1,6 +1,8 @@
+import {tileStream,readMedia} from '../public/panorama-stream.js';
+import {panoramaRenderer} from '../lib/panorama-renderer.mjs';
 import {direction} from '../lib/panorama-worker.mjs';
 import {panoramaTiles} from '../lib/panorama-tiles.mjs';
-import {mkdtemp, readdir, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -110,4 +112,61 @@ test('损坏的基础面不能计入完成数，可重新生成，水印变化�
   await writeFile(path.join(folder,file),first.subarray(0,40));
   assert.equal(await tile(work,options,check),null);
   assert.deepEqual(await tile(work,options,params),first);
+});
+
+test('全景调度只在六面纹理就绪后发出高清请求，视角改变、切图和关闭均取消旧请求',async()=>{
+  assert.match(panoramaRenderer(),/renderer.scheduleTiles = initialConfig.scheduleTiles/);
+  const life=new AbortController(),ongoing=[];
+  const read=(url,signal)=>{
+    const job=Promise.withResolvers();
+    ongoing.push({signal,url,...job});
+    signal.addEventListener('abort',()=>job.reject(Error('cancelled')));
+    return job.promise;
+  };
+  const fail=()=>assert.fail('取消不应被当作加载失败');
+  const stream=tileStream({signal:life.signal,read,onBaseError:fail,onDetailError:fail});
+  const base=[...'fbrlud'].map(side=>({path:side,level:1}));
+  const hd=Array.from({length:5},(_,n)=>({path:'detail'+n,level:2}));
+  const render=(nodes=hd)=>stream.schedule([...base,...nodes],node=>node.textureLoaded=2);
+  render();
+  assert.equal(ongoing.length,6);
+  for(const task of ongoing.slice(1))task.resolve({});
+  await Promise.resolve();render();
+  assert.equal(stream.ready,false);
+  assert.equal(ongoing.length,6);
+  ongoing[0].resolve({});await Promise.resolve();render();
+  assert.ok(stream.ready);
+  assert.equal(ongoing.length,9);
+  render(hd.slice(3));
+  assert.ok(ongoing.slice(6,9).every(task=>task.signal.aborted));
+  stream.pause(true);render();
+  assert.ok(ongoing.slice(6).every(task=>task.signal.aborted));
+  stream.pause(false);render();
+  assert.ok(!ongoing.at(-1).signal.aborted);
+  life.abort();render();
+  assert.ok(ongoing.at(-1).signal.aborted);
+});
+test('全景元数据与切片仅对短暂错误重试，取消及撤回发布后不重试',async t=>{
+  let count=0,status=503;
+  t.mock.method(globalThis,'fetch',async()=>{count++;return new Response('ok',{status});});
+  const controller=new AbortController(),read=()=>readMedia('/test',controller.signal,r=>r.text());
+  await assert.rejects(read(),/503/);assert.equal(count,2);
+  status=404;await assert.rejects(read(),/404/);assert.equal(count,3);
+  controller.abort();await assert.rejects(read());assert.equal(count,3);
+});
+
+test('排队时关闭的全景不会再解码源图，仍有访客时保留共享任务',async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'panorama-cancel-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const source=await sharp({create:{width:128,height:64,channels:3,background:'teal'}}).webp().toBuffer();
+  let decodes=0,checks=0;
+  const tile=panoramaTiles(dir,async()=>{decodes++;return source;},{info:async()=>({fingerprint:'stable'})});
+  const work={id:'view',width:4096,image:'/uploads/view.webp'};
+  const options={level:2,x:0,y:0,face:'b'};
+  const cancelled=await tile(work,{}, {...options,needed:()=>++checks===1});
+  assert.equal(cancelled,null);
+  assert.equal(decodes,0);
+  const [a,b]=await Promise.all([tile(work,{},options),tile(work,{},options)]);
+  assert.equal(decodes,1);
+  assert.ok(a.length);assert.deepEqual(a,b);
 });

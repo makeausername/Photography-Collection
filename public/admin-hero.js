@@ -1,5 +1,5 @@
 import { sortable, reorder } from './admin-workflow.js';
-import { bindPicker } from './admin-library.js';
+import { slotPicker } from './admin-library.js';
 import { mergeConfig, conflictNotice } from './admin-drafts.js';
 const $ = selector => document.querySelector(selector);
 const node = (tag, text, cls) => { const e=document.createElement(tag); if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e; };
@@ -20,6 +20,12 @@ export const heroDirty = () => dirty || busy;
 const markDirty = () => { dirty=true; $('#hero-dirty').textContent='有未保存的修改'; $('#hero-message').textContent=''; };
 function render() {
   const target=$('#hero-slides-list'); target.replaceChildren();
+  const select=$('#choose-hero-photo');
+  const candidates=context.portfolio.works.filter(w=>w.kind==='photo' && w.status!=='draft');
+  const ids=slides.map(slide=>slide.workId);
+  select.replaceChildren(new Option('选择已发布照片',''),...candidates.filter(w=>!ids.includes(w.id))
+    .map(work=>new Option([work.title,work.location].filter(Boolean).join(' / '),work.id)));
+  const replaceSlot=slotPicker(select,'选择轮播照片',candidates,ids,5,$('#add-hero-photo'));
   slides.forEach((slide,index) => {
     const work=context.portfolio.works.find(work=>work.id===slide.workId);
     if(!work||work.status==='draft'){
@@ -34,9 +40,15 @@ function render() {
       b.disabled=step!==0 && (index+step<0 || index+step>=slides.length);
       b.onclick=()=>{if(!step)slides.splice(index,1);else [slides[index],slides[index+step]]=[slides[index+step],slides[index]];markDirty();render();};actions.append(b);
     }
+    replaceSlot(actions,work,id=>{
+      if(busy || slides[index]!==slide)return;
+      slides[index]={workId:id,x:50,y:50,mobileX:50,mobileY:50};
+      markDirty();render();
+    });
     sortable(card,thumb,index,(from,to)=>{if(!busy){slides=reorder(slides,from,to);markDirty();render();}});
     header.append(thumb,title,actions); card.append(header);
-    const details=node('details'),summary=node('summary','调整画面位置'),previews=node('div',undefined,'hero-crop-grid');details.append(summary,previews);
+    const details=node('details'),summary=node('summary','调整画面位置'),previews=node('div',undefined,'hero-crop-grid');
+    summary.setAttribute('aria-label','调整画面位置 '+work.title);details.append(summary,previews);
     for(const [name,x,y,cls] of [['电脑','x','y','desktop'],['手机','mobileX','mobileY','mobile']]) {
       const pane=node('div',undefined,'hero-crop-pane');pane.append(node('p',name));
       const frame=node('div',undefined,'hero-crop-preview '+cls),image=node('img');image.src=work.preview;image.alt=`${work.title} · ${name}裁切预览`;image.loading='lazy';frame.append(image);
@@ -51,11 +63,6 @@ function render() {
     details.append(node('p','拖动滑块，调整照片在画面中的位置。不同屏幕比例会略有差异。','field-help'));card.append(details);target.append(card);
   });
   if(!slides.length)target.append(node('p','还没有选择轮播照片，将显示备用封面。','field-help'));
-  const select=$('#choose-hero-photo');select.replaceChildren();
-  const placeholder=node('option','选择已发布照片');placeholder.value='';select.append(placeholder);
-  context.portfolio.works.filter(work=>work.kind==='photo'&&work.status!=='draft'&&!slides.some(slide=>slide.workId===work.id)).forEach(work=>{const option=node('option',[work.title,work.location].filter(Boolean).join(' / '));option.value=work.id;select.append(option);});
-  bindPicker(select,'选择轮播照片');
-  $('#add-hero-photo').disabled=slides.length>=5;
 }
 export function mountHeroEditor(value) {
   context=value;

@@ -1,7 +1,7 @@
 import {renderStorage} from './admin-monitor.js';
 import {mergeSeriesOrder,reconcileEdit,withLockedControls,mergeConfig,conflictNotice} from './admin-drafts.js';
 import { sortable, reorder } from './admin-workflow.js';
-import { bindPicker, openPicker } from './admin-library.js';
+import { bindPicker, openPicker, slotPicker } from './admin-library.js';
 import { mountHeroEditor, heroDirty } from './admin-hero.js';
 const $ = selector => document.querySelector(selector);
 const node = (tag, text, cls) => { const e=document.createElement(tag); if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e; };
@@ -86,6 +86,11 @@ function renderFeatured(kind){
   $('#save-featured').disabled=$('#reset-featured').disabled=!featuredDraft || savingFeatured;
   $('#featured-change').textContent=featuredNotice||(featuredDraft?'有未保存的修改':'精选已保存');
   const ids=selected(kind),container=$(kind==='photo'?'#featured-photos':'#featured-panoramas');
+  const select=$('#choose-featured-'+kind);
+  const candidates=context.portfolio.works.filter(w=>published(w)&&w.kind===kind);
+  select.replaceChildren(option('','选择已发布作品'),...candidates.filter(w=>!ids.includes(w.id)).map(w=>option(w.id,w.title)));
+  const replaceSlot=slotPicker(select,kind==='photo'?'选择精选照片':'选择精选全景',candidates,ids,
+    kind==='photo'?6:3,$('#add-featured-'+kind));
   container.replaceChildren(...ids.map((id,index)=>{
     const work=context.portfolio.works.find(w=>w.id===id);
     if(!work||!published(work)){
@@ -94,12 +99,14 @@ function renderFeatured(kind){
     }
     const row=node('div',undefined,'featured-row'),img=node('img');img.src=work.preview;img.alt='';row.append(img,node('span',`${index+1}. ${work.title}`));
     sortable(row,img,index,(from,to)=>stageFeatured(kind,reorder(ids,from,to)));
-    for(const [label,step]of [['上移',-1],['下移',1],['移除',0]]){const b=node('button',label,'quiet');b.type='button';b.disabled=step!==0&&(index+step<0||index+step>=ids.length);b.setAttribute('aria-label',label+' '+work.title);b.onclick=()=>{const next=[...ids];if(!step)next.splice(index,1);else[next[index],next[index+step]]=[next[index+step],next[index]];stageFeatured(kind,next);};row.append(b);}return row;
+    for(const [label,step]of [['上移',-1],['下移',1],['移除',0]]){const b=node('button',label,'quiet');b.type='button';b.disabled=step!==0&&(index+step<0||index+step>=ids.length);b.setAttribute('aria-label',label+' '+work.title);b.onclick=()=>{const next=[...ids];if(!step)next.splice(index,1);else[next[index],next[index+step]]=[next[index+step],next[index]];stageFeatured(kind,next);};row.append(b);}
+    replaceSlot(row,work,replacement=>{
+      const next=[...ids];next[index]=replacement;
+      stageFeatured(kind,next);
+    });
+    return row;
   }));
   if(!ids.length)container.append(node('p','还没有选择作品。','field-help'));
-  const select=$('#choose-featured-'+kind);select.replaceChildren(option('','选择已发布作品'),...context.portfolio.works.filter(w=>published(w)&&w.kind===kind&&!ids.includes(w.id)).map(w=>option(w.id,w.title)));
-  bindPicker(select,kind==='photo'?'选择精选照片':'选择精选全景');
-  $('#add-featured-'+kind).disabled=ids.length>=(kind==='photo'?6:3);
 }
 function markSeries(){
   dirty=true;

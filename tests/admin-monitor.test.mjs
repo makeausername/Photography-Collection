@@ -60,3 +60,15 @@ test('预览沿用网站备用封面、轮播和分享覆盖规则，过滤未�
   assert.equal(previewImages(portfolio,{shareCoverWorkId:'a'}).share.id,'a');
   assert.ok(!previewImages({works:[],settings:{}},{}).first);
 });
+
+test('首次备份、未配置、旧目标与当前异地副本明确区分',()=>{
+  const data={settings:{enabled:true},firstPending:true,records:[]};
+  assert.equal(backupSummary(data).summary,'空闲后首次备份');
+  assert.equal(backupSummary(data).remoteStatus,'未配置');
+  data.firstPending=false;
+  data.offsite={bucket:'current',region:'oss',prefix:'folder'};
+  data.records.push({bytes:45,offsite:{...data.offsite,bucket:'old'}});
+  assert.equal(backupSummary(data).remoteStatus,'等待同步');
+  data.records[0].offsite=data.offsite;
+  assert.equal(backupSummary(data).remoteStatus,'最近一份已同步');
+});

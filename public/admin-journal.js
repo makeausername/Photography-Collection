@@ -118,7 +118,7 @@ function renderBlocks(){
     const label={text:'正文',heading:'小标题',quote:'引用',image:'照片'}[block.type];const grip=node('span',`⠿　${index+1} / ${label}`);top.append(grip);
     sortable(field,grip,index,moveBlock);
     for(const [text,step]of [['上移',-1],['下移',1]]){const b=button(text,()=>moveBlock(index,index+step),'quiet');b.disabled=index+step<0||index+step>=blocks.length;b.setAttribute('aria-label',`${text}第 ${index+1} 段`);top.append(b);}
-    top.append(button('移除',()=>{if((block.text||block.workId)&&!confirm('移除这一段？未保存的文字会被清除。'))return;blocks.splice(index,1);changed();renderBlocks();},'quiet'));field.append(top);
+    top.append(button('移除',()=>{if((block.text||block.workId)&&!confirm('移除这一段？未保存的文字会被清除。'))return;blocks.splice(index,1);changed();renderBlocks();},'quiet'));top.lastElementChild.setAttribute('aria-label','移除第 '+(index+1)+' 段');field.append(top);
     if(block.type==='image'){
       const select=node('select'),img=node('img');select.setAttribute('aria-label',`第 ${index+1} 段照片`);
       const works=context.portfolio.works.filter(w=>w.status!=='draft');select.append(option('','选择作品库照片'),...works.map(w=>option(w.id,w.title)));

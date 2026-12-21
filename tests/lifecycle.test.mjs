@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { automaticBackups, nextBackupAt } from '../lib/automatic-backup.mjs';
@@ -30,4 +30,33 @@ test('北京时间日计划、错过计划补跑与备份保留',async()=>{
   const previous=structuredClone(manager.status().records);fail=true;manager.start(true);await manager.wait();assert.deepEqual(manager.status().records,previous);assert.ok(manager.status().lastError);assert.equal(locked,false);
   assert.equal(await readFile(await manager.file(previous[0].name),'utf8'),'complete backup');await assert.rejects(manager.file('../secret'));
   fail=false;now=Date.parse(manager.status().nextRun)+1000;const restarted=await automaticBackups(options);blocked=true;assert.equal(restarted.tick(),false);blocked=false;assert.equal(restarted.tick(),true);await restarted.wait();assert.equal(restarted.status().lastError,'');assert.equal(restarted.status().records.length,2);
+});
+
+test('首份备份等待图库写入空闲，异地故障保留可恢复的首份本地副本',async t=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),'first-backup-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  let now=Date.parse('2026-09-26T00:00:00Z'),fail=true;
+  const works=[];
+  const remote={describe:()=>({bucket:'first'}),put:async()=>{if(fail)throw Error('offline');},remove:async()=>{}};
+  const manager=await automaticBackups({dataDir:dir,now:()=>now,snapshot:()=>({works}),acquire:()=>true,
+    release:()=>{},offsite:remote,exporter:async(a,b,stream)=>stream.end('test backup')});
+  await manager.configure({enabled:true,keep:3,hour:3});
+  now+=70000;
+  assert.equal(manager.tick(),false);
+  works.push({id:'new'});manager.noteWrite();
+  now+=59999;
+  assert.equal(manager.tick(),false);
+  assert.ok(manager.status().firstPending);
+  now++;
+  assert.ok(manager.tick());await manager.wait();
+  const state=manager.status();
+  assert.match(state.lastError,/异地同步失败/);
+  assert.equal(state.lastSuccess,null);
+  assert.equal(await readFile(await manager.file(state.records[0].name),'utf8'),'test backup');
+  assert.equal(manager.tick(),false);
+  fail=false;now=Date.parse(state.nextRun);
+  assert.ok(manager.tick());await manager.wait();
+  assert.ok(manager.status().lastSuccess);
+  assert.equal(manager.status().records[0].offsite.bucket,'first');
+  assert.equal(manager.status().firstPending,false);
 });
