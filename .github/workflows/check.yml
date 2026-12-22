@@ -1,7 +1,7 @@
 name: Validate portfolio and deployment
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
   pull_request:
 permissions:
   contents: read
@@ -11,6 +11,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
@@ -23,7 +26,7 @@ jobs:
           bash deploy/site-gateway/test_modes.sh
           python3 -B deploy/site-gateway/test_compose.py
       - name: Check deployment shell syntax
-        run: for script in install.sh deploy.sh update.sh scripts/github-sync.sh; do bash -n "$script"; done
+        run: for script in install.sh deploy.sh update.sh scripts/*.sh tests/*.sh; do bash -n "$script"; done
       - name: Build production image
         run: docker build -t kosmoyonder-portfolio:local .
       - name: Initialize and restart a disposable deployment
@@ -42,3 +45,22 @@ jobs:
           "${compose[@]}" up -d --wait --wait-timeout 120 portfolio
           "${compose[@]}" exec -T portfolio node -e "fetch('http://127.0.0.1:4173/api/session').then(r=>r.json()).then(d=>{if(d.setupRequired)process.exit(1)})"
           DOMAIN=localhost "${compose[@]}" run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          sudo bash tests/container-maintenance.sh
+      - name: Prepare verified offline installer
+        run: |
+          # Give a candidate the same local ref layout as a release. Never publish candidates.
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then git branch -f main "$GITHUB_SHA"; fi
+          bash scripts/package-offline.sh "$RUNNER_TEMP/offline"
+          cd "$RUNNER_TEMP/offline"
+          sha256sum -c SHA256SUMS
+          git clone --branch main --single-branch source.bundle "$RUNNER_TEMP/verify-checkout"
+          test "$(git -C "$RUNNER_TEMP/verify-checkout" rev-parse HEAD)" = "$GITHUB_SHA"
+          docker load -i images.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: kosmoyonder-offline-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/offline/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30

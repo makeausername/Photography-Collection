@@ -14,11 +14,11 @@ gateway_mode() {
   fi
   SITE_MODE="${stored:-$choice}"
   if [[ -z "$SITE_MODE" && "$fresh" == yes && -t 0 ]]; then
-    printf '部署方式\n  1. 独立网站（独占公网 80/443）\n  2. 多网站共享网关（推荐）\n' >&2
-    read -r -p '请选择部署方式 [2]：' choice || return 1
+    printf '部署方式\n  1. 独立网站（默认，独占公网 80/443）\n  2. 多网站共享网关\n' >&2
+    read -r -p '请选择部署方式 [1]：' choice || return 1
     case "$choice" in
-      1) SITE_MODE=standalone ;;
-      2|'') SITE_MODE=shared ;;
+      1|'') SITE_MODE=standalone ;;
+      2) SITE_MODE=shared ;;
       *) echo '无效的部署方式。' >&2; return 1 ;;
     esac
   fi

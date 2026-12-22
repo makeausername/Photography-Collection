@@ -28,8 +28,16 @@ base = ["--env-file", "deploy/env.production.template", "-f", "docker-compose.pr
     "-p", "kosmoyonder", "-f", "deploy/compose.yaml"]
 shared = config(base + ["-f", "deploy/compose.shared.yaml"])
 gateway.check_compose(shared, name)
-standalone = config(base)
+standalone = config(base if weather else base + ["--profile", "setup"])
 if not weather:
+    tls = config(base + ["-f", "deploy/compose.tls.yaml"])
+    tls_mounts = {m["target"]: m for m in tls["services"]["caddy"]["volumes"]}
+    assert tls_mounts["/etc/caddy/tls"]["read_only"]
+    assert Path(tls_mounts["/etc/caddy/Caddyfile"]["source"]).name == "Caddyfile.tls"
+    for folder in ("data", "backups"):
+        app_mounts = {m["target"]: m["source"] for m in standalone["services"]["portfolio"]["volumes"]}
+        init_mounts = {m["target"]: m["source"] for m in standalone["services"]["initialize"]["volumes"]}
+        assert app_mounts["/app/" + folder] == init_mounts["/deployment/" + folder]
     cloud = config(base + ["-f", "deploy/compose.cloudflare.yaml"])
     caddy = cloud["services"]["caddy"]
     mounts = {m["target"]: m for m in caddy["volumes"]}

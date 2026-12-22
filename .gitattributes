@@ -13,3 +13,5 @@ deploy/Caddyfile.cloudflare text eol=lf
 deploy/site-gateway/** text eol=lf
 *.cmd text eol=crlf
 *.jpg binary
+deploy/Caddyfile.tls text eol=lf
+Dockerfile text eol=lf

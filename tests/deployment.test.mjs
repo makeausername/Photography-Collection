@@ -59,3 +59,12 @@ test('初始化命令不在正常输出或配置损坏错误中打印密码',()=
   writeFileSync(path.join(options.directory,'credentials.json'),'invalid-private-value-'+password);
   const invalid=spawnSync(process.execPath,[script,'initialize'],{env,encoding:'utf8'});assert.equal(invalid.status,1);assert.ok(!(invalid.stdout+invalid.stderr).includes(password));
 });
+
+test('部署资料准确显示数据盘与备份盘的宿主机目录',()=>{
+  const options=fixture();
+  writeFileSync(path.join(options.directory,'locations'),'/mnt/photos/kosmoyonder-data\n/mnt/copies/kosmoyonder-backups\n');
+  initializeDeployment(options);
+  const report=readFileSync(path.join(options.directory,'部署资料.md'),'utf8');
+  assert.match(report,/\/mnt\/photos\/kosmoyonder-data\/portfolio\.sqlite/);
+  assert.match(report,/\/mnt\/copies\/kosmoyonder-backups/);
+});

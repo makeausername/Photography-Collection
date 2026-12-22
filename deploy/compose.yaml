@@ -3,6 +3,10 @@ services:
     image: kosmoyonder-portfolio:local
     build:
       context: ..
+      args:
+        NODE_IMAGE: ${KOSMO_NODE_IMAGE:-node:22-bookworm-slim}
+        DEBIAN_REPO: ${KOSMO_DEBIAN_REPO:-http://deb.debian.org}
+        NPM_REPO: ${KOSMO_NPM_REPO:-https://registry.npmjs.org}
     init: true
     restart: unless-stopped
     environment:
@@ -15,8 +19,8 @@ services:
       PUBLIC_BASE_URL: https://${DOMAIN:?请先运行 deploy.sh}
       STORAGE_PROVIDER: local
     volumes:
-      - ../.deployment/data:/app/data
-      - ../.deployment/backups:/app/backups
+      - ${KOSMO_DATA_PATH:-../.deployment/data}:/app/data
+      - ${KOSMO_BACKUP_PATH:-../.deployment/backups}:/app/backups
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/session').then(r=>{if(!r.ok)process.exit(1);return r.json()}).then(d=>{if(d.setupRequired)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 15s
@@ -29,7 +33,7 @@ services:
         max-size: 10m
         max-file: "3"
   caddy:
-    image: caddy:2-alpine
+    image: ${KOSMO_CADDY_IMAGE:-caddy:2-alpine}
     restart: unless-stopped
     environment:
       DOMAIN: ${DOMAIN:?请先运行 deploy.sh}
@@ -61,4 +65,6 @@ services:
       DEPLOYMENT_SOURCE: ${DEPLOYMENT_SOURCE:-}
     volumes:
       - ../.deployment:/deployment
+      - ${KOSMO_DATA_PATH:-../.deployment/data}:/deployment/data
+      - ${KOSMO_BACKUP_PATH:-../.deployment/backups}:/deployment/backups
     command: ["node", "scripts/deploy-state.mjs", "initialize"]

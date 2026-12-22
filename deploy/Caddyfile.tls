@@ -1,0 +1,15 @@
+{$DOMAIN} {
+    tls /etc/caddy/tls/fullchain.pem /etc/caddy/tls/key.pem
+    encode zstd gzip
+    header X-Kosmo-Instance {$DEPLOYMENT_ID}
+    request_body {
+        max_size 210MiB
+    }
+    reverse_proxy portfolio:4173 {
+        header_up -CF-Connecting-IP
+        header_up -X-Real-IP
+        header_up -X-Site-Client
+        header_up -Forwarded
+        header_up X-Forwarded-For {remote_host}
+    }
+}

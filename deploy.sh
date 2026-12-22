@@ -6,11 +6,11 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 STATE="$ROOT/.deployment"
 ACTION=${1:-install}
 if [[ "$ACTION" == --help || "$ACTION" == -h ]]; then
-  printf '%s\n' '用法：sudo bash deploy.sh [install|update|verify|status|logs|stop|start|uninstall] [--shared|--standalone] [--direct|--cloudflare]' '默认域名直连并自动申请 HTTPS，Cloudflare 模式另需源站证书。' '要求：Ubuntu 22.04/24.04 或 Debian 12/13；域名已解析；公网 TCP 80/443 可达。'
+  printf '%s\n' '用法：sudo bash deploy.sh [install|update|backup|restore|verify|status|logs|stop|start|uninstall] [--cn] [--shared|--standalone] [--direct|--cloudflare] [--data-root 路径] [--backup-root 路径] [--cert 证书 --key 私钥]' '默认域名直连并自动申请 HTTPS，Cloudflare 模式另需源站证书。' '要求：Ubuntu 22.04/24.04 或 Debian 12/13；域名已解析；公网 TCP 80/443 可达。'
   exit 0
 fi
 die(){ printf '未完成：%s\n' "$*" >&2; exit 1; }
-[[ "$ACTION" =~ ^(install|update|verify|status|logs|stop|start|uninstall)$ ]] || die '未知操作，请运行 bash deploy.sh --help。'
+[[ "$ACTION" =~ ^(install|update|backup|restore|verify|status|logs|stop|start|uninstall)$ ]] || die '未知操作，请运行 bash deploy.sh --help。'
 [[ $(uname -s) == Linux ]] || die '此脚本应在 Ubuntu / Debian 服务器上运行。'
 [[ $EUID == 0 ]] || die '请使用 sudo bash deploy.sh。'
 [[ "$ROOT" != *$'\n'* && "$ROOT" != *'$'* && "$ROOT" != *'`'* && "$ROOT" != *'"'* && "$ROOT" != *'\'* ]] || die '安装目录不能包含换行、美元符号、反引号、双引号或反斜线。'
@@ -24,6 +24,7 @@ if [[ ${KOSMO_DEPLOY_LOCK_HELD:-} != "$STATE/deploy.lock" || $(readlink /proc/$$
 fi
 flock -n 9 || die '另一项部署操作尚未结束。'
 export KOSMO_DEPLOY_LOCK_HELD="$STATE/deploy.lock"
+if [[ "$ACTION" == update && $# -gt 1 ]]; then die '更新沿用安装时配置，不能在更新时切换参数。'; fi
 if [[ "$ACTION" == update && ${KOSMO_SOURCE_READY:-} != 1 ]]; then
   exec bash "$ROOT/update.sh"
 fi
@@ -34,13 +35,9 @@ GATEWAY_DIR="$ROOT/deploy/site-gateway"
 fresh=no
 if [[ "$ACTION" == install ]]; then fresh=yes; fi
 if (( $# )); then shift; fi
-for option in "$@"; do
-  case "$option" in
-    --shared|--standalone) export KOSMO_SITE_CHOICE="${option#--}" ;;
-    --direct|--cloudflare) export KOSMO_ACCESS_CHOICE="${option#--}" ;;
-    *) echo '支持 --shared / --standalone 与 --direct / --cloudflare。' >&2; exit 1 ;;
-  esac
-done
+. "$ROOT/scripts/deploy-config.sh"
+. "$ROOT/scripts/site-maintenance.sh"
+deploy_options "$@"
 gateway_mode "$STATE/site-mode" "$STATE/deploy.env" "${KOSMO_SITE_CHOICE:-}" "$fresh"
 gateway_access "$STATE/site-access" "$STATE/deploy.env" direct "$STATE/origin" "${KOSMO_ACCESS_CHOICE:-}" "$fresh"
 printf '部署方式：%s，访问方式：%s\n' "$SITE_MODE" "$SITE_ACCESS"
@@ -67,6 +64,11 @@ else
 fi
 export DOMAIN
 export DEPLOYMENT_SOURCE="$ROOT"
+layout
+load_profile
+if [[ -n "${KOSMO_OFFLINE_DIR:-}" ]]; then
+  [[ "$SITE_MODE" == standalone ]] || die '离线包用于独立站，已有共享站请使用在线更新。'
+fi
 # Prevent inherited Compose overrides from selecting another daemon/project/file.
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES DOCKER_HOST DOCKER_CONTEXT
 COMPOSE=(docker --context default compose --project-name kosmoyonder --env-file "$STATE/deploy.env" -f "$ROOT/deploy/compose.yaml")
@@ -80,6 +82,8 @@ if [[ "$SITE_MODE" == shared ]]; then
   site_overlay="$ROOT/deploy/compose.shared.yaml"
 elif [[ "$SITE_ACCESS" == cloudflare ]]; then
   site_overlay="$ROOT/deploy/compose.cloudflare.yaml"
+elif [[ -n "$cert" || -d "$STATE/tls" ]]; then
+  manual_tls
 fi
 if [[ -n "$site_overlay" ]]; then COMPOSE+=(-f "$site_overlay"); fi
 dc(){ "${COMPOSE[@]}" "$@"; }
@@ -90,6 +94,9 @@ install_docker(){
   case "$ID:$VERSION_ID" in ubuntu:22.04|ubuntu:24.04|debian:12|debian:13) ;; *) die '自动安装支持 Ubuntu 22.04/24.04 和 Debian 12/13。';; esac
   [[ $(dpkg --print-architecture) =~ ^(amd64|arm64)$ ]] || die '自动安装仅支持 amd64 / arm64。'
   [[ -d /run/systemd/system ]] || die '需要正常启动的 systemd 服务器。'
+  if [[ -n "${KOSMO_OFFLINE_DIR:-}" ]]; then
+    for tool in docker curl ss openssl; do command -v "$tool" >/dev/null || die "离线部署请事先安装 $tool"; done
+  fi
   if command -v docker >/dev/null; then
     docker_local info >/dev/null 2>&1 || die '已有 Docker 无法连接。请先启动 Docker；脚本不会替换现有安装。'
     docker_local compose version >/dev/null 2>&1 || die '已有 Docker 缺少 Compose v2 插件，请先安装 docker-compose-plugin。'
@@ -99,28 +106,31 @@ install_docker(){
       if dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed'; then die "发现冲突软件包 $package，未自动卸载。请先按 Docker 官方文档处理。"; fi
     done
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update
-    apt-get install -y ca-certificates curl iproute2 openssl
+    apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 update
+    apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y ca-certificates curl iproute2 openssl gnupg
     install -m 0755 -d /etc/apt/keyrings
-    curl --fail --silent --show-error --location --proto '=https' "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/kosmoyonder-docker.asc
+    local signing="$STATE/docker-key.asc"
+    retry curl --fail --silent --show-error --location --proto '=https' --connect-timeout 10 --max-time 60 "$docker_repo/linux/$ID/gpg" -o "$signing" || die '无法获取 Docker 签名公钥。请检查网络或预装 Docker Compose v2。'
+    [[ $(gpg --batch --show-keys --with-colons "$signing" | awk -F: '$1=="pub"{n++} $1=="fpr" && !id{id=$10} END{if(n==1)print id}') == 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ]] || die 'Docker 软件源签名公钥不匹配，未安装。'
+    install -m 644 "$signing" /etc/apt/keyrings/kosmoyonder-docker.asc
     chmod 644 /etc/apt/keyrings/kosmoyonder-docker.asc
     cat > /etc/apt/sources.list.d/kosmoyonder-docker.sources <<EOF
 Types: deb
-URIs: https://download.docker.com/linux/$ID
+URIs: $docker_repo/linux/$ID
 Suites: $VERSION_CODENAME
 Components: stable
 Architectures: $(dpkg --print-architecture)
 Signed-By: /etc/apt/keyrings/kosmoyonder-docker.asc
 EOF
     chmod 644 /etc/apt/sources.list.d/kosmoyonder-docker.sources
-    apt-get update
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 update
+    apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   fi
   if ! command -v curl >/dev/null || ! command -v ss >/dev/null || ! command -v openssl >/dev/null; then
-    apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl iproute2 openssl
+    apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 update; DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y ca-certificates curl iproute2 openssl
   fi
   if [[ "$SITE_MODE" == shared ]] && ! command -v python3 >/dev/null; then
-    apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y python3
+    apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 update; DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y python3
   fi
   systemctl enable --now docker
 }
@@ -175,11 +185,15 @@ verify_https(){
     printf '%s\n' '容器已保留，但 HTTPS 尚未验证，不能判定上线成功。' '请检查 A/AAAA 是否指向本机、云安全组 TCP 80/443、代理/CDN、CAA 和系统时间。' '查看日志：sudo bash deploy.sh logs；修复后运行：sudo bash deploy.sh verify。' "私密部署资料（若初始化完成）：$STATE/部署资料.md" >&2
     return 1
   fi
-  dc run --rm --no-deps initialize node scripts/deploy-state.mjs verified
+  dc run --rm --pull never --no-deps initialize node scripts/deploy-state.mjs verified
   printf '\n%s\n' "部署检查通过：https://$DOMAIN" "后台：https://$DOMAIN/admin" "请用 SFTP 下载并私下保存：$STATE/部署资料.md" '随机初始密码只保存在上述私密文件中，不会输出到终端。'
 }
 
 case "$ACTION" in
+  backup|restore)
+    check_project
+    archive_operation
+    exit 0;;
   status|logs|stop|start|verify|uninstall)
     command -v docker >/dev/null || die 'Docker 尚未安装。'
     check_project
@@ -193,7 +207,7 @@ case "$ACTION" in
         ;;
       logs) dc logs --tail=100 portfolio caddy;;
       stop) dc stop;;
-      start) check_ports; dc up -d --wait --wait-timeout 180 portfolio caddy; gateway_call apply; verify_https;;
+      start) check_ports; up_local portfolio caddy; gateway_call apply; verify_https;;
       verify) verify_https;;
     esac
     exit 0;;
@@ -206,14 +220,27 @@ check_project
 check_ports
 [[ $(df -Pk "$ROOT" | awk 'NR==2 {print $4}') -ge 2097152 ]] || die '安装目录所在磁盘至少需要 2 GiB 可用空间；照片和备份需另外预留。'
 dc config --quiet
-printf '构建网站镜像并准备 HTTPS 服务…\n'
-dc build --pull portfolio
-dc pull caddy
+cutover=false
+capture_runtime
+if [[ -n "${KOSMO_OFFLINE_DIR:-}" ]]; then
+  echo '从已校验的本地镜像包加载，不调用公共镜像仓库。'
+  docker_local image load -i "$KOSMO_OFFLINE_DIR/images.tar.gz"
+  docker_local image tag kosmoyonder-offline:portfolio kosmoyonder-portfolio:local
+  docker_local image tag kosmoyonder-offline:caddy "$KOSMO_CADDY_IMAGE"
+else
+  echo "准备应用及 Caddy 镜像（$profile）。"
+  retry docker_local image pull "$caddy_source" || die '拉取 Caddy 失败。请检查镜像源，或使用离线包。'
+  docker_local image tag "$caddy_source" "$KOSMO_CADDY_IMAGE"
+  retry dc build --pull portfolio || die '应用构建失败，请检查 Node 镜像、Debian 软件源及 npm 连接，或使用离线包。'
+fi
 if [[ -d "$ROOT/.git" ]]; then git -C "$ROOT" rev-parse HEAD > "$STATE/current-source-commit"; fi
-# Only stop this site's writer after all images are ready; build failure leaves it running.
+# Reject invalid certificates and gateway config before stopping the writer.
+dc run --rm --pull never --no-deps -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+cutover=true
 dc stop portfolio
-dc run --rm --no-deps initialize
-dc run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-dc up -d --wait --wait-timeout 180 portfolio caddy
+dc run --rm --pull never --no-deps initialize
+up_local portfolio caddy
 gateway_call apply
 verify_https
+if [[ -f "$STATE/current-source-commit" ]]; then cp "$STATE/current-source-commit" "$STATE/active-source-commit"; fi
+trap - EXIT

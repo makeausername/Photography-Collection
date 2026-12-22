@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import os from 'node:os';
+import {mkdtemp, mkdir, readFile, writeFile, readdir, rm} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
+import {initializeDeployment} from '../scripts/deploy-state.mjs';
+import {backupSite} from '../scripts/backup-site.mjs';
+import {restoreBackup} from '../scripts/restore-backup.mjs';
+import {acquireDataLock} from '../lib/runtime-lock.mjs';
+import {openPortfolio} from '../lib/database.mjs';
+
+const root=path.resolve(import.meta.dirname,'..');
+const bash=process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'bash';
+test('独立与共享配置隔离、失败回退、备份停服保护和证书检查',()=>{
+  const result=spawnSync(bash,['tests/deploy-ops.sh'],{cwd:root,encoding:'utf8',windowsHide:true});
+  assert.equal(result.status,0,result.stdout+result.stderr);
+});
+
+test('手动完整备份独立于自动轮换，支持校验迁移和保留新站凭据',async t=>{
+  const temp=await mkdtemp(path.join(os.tmpdir(),'kosmo-maintenance-'));
+  t.after(()=>rm(temp,{recursive:true,force:true,maxRetries:3}));
+  const opts={domain:'photos.example.org',source:'/opt/kosmoyonder',instanceId:'1'.repeat(32)};
+  const src=path.join(temp,'old'), target=path.join(temp,'new');
+  initializeDeployment({...opts,directory:src});
+  initializeDeployment({...opts,directory:target,instanceId:'2'.repeat(32)});
+  const data=path.join(src,'data'), backups=path.join(temp,'second-drive');
+  const db=openPortfolio(data);
+  db.save({...db.load(),works:[{id:'photo',image:'/uploads/example.webp',title:'迁移作品'}]});
+  db.close();
+  const release=acquireDataLock(data);
+  await assert.rejects(backupSite(data,backups),/正在使用/);
+  release();
+  await assert.rejects(backupSite(data,backups));
+  assert.deepEqual(await readdir(backups),[]);
+  await mkdir(path.join(data,'uploads'),{recursive:true});
+  await writeFile(path.join(data,'uploads','example.webp'),'image-content');
+  const before=await readFile(path.join(data,'backup-state.json'));
+  const {name,sha256}=await backupSite(data,backups);
+  const archive=path.join(backups,name);
+  assert.equal(await readFile(archive+'.sha256','utf8'),sha256+'  '+name+'\n');
+  assert.deepEqual(await readFile(path.join(data,'backup-state.json')),before);
+  const restored=path.join(temp,'stage');
+  await assert.rejects(restoreBackup({archive,sha256:'0'.repeat(64),target:restored}),/校验/);
+  await restoreBackup({archive,sha256,target:restored});
+  const recovered=openPortfolio(restored);
+  assert.equal(recovered.load().works[0].title,'迁移作品');
+  recovered.close();
+  assert.equal(await readFile(path.join(restored,'uploads/example.webp'),'utf8'),'image-content');
+  assert.ok(!(await readdir(restored)).includes('admin.json'));
+  await assert.rejects(restoreBackup({archive,sha256,target:path.join(target,'data')}),/已经存在/);
+  assert.notDeepEqual(await readFile(path.join(target,'data/admin.json')),await readFile(path.join(data,'admin.json')));
+});

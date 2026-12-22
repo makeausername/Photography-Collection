@@ -21,7 +21,8 @@ function ownData(directory){
   for(const entry of readdirSync(directory,{withFileTypes:true})){const file=path.join(directory,entry.name);safePath(file);if(entry.isDirectory())ownData(file);else {chmodSync(file,0o600);if(process.platform==='linux'&&process.getuid()===0)chownSync(file,1000,1000);}}
   chmodSync(directory,0o700);if(process.platform==='linux'&&process.getuid()===0)chownSync(directory,1000,1000);
 }
-export function deploymentReport(state,credential,source){
+export function deploymentReport(state,credential,source,locations=[],manualTLS=false){
+  const [dataDir='.deployment/data',backupDir='.deployment/backups']=locations;
   const quote=shellQuote(source),base='https://'+state.domain;
   return `# KosmoYonder 部署资料（请私下保存）
 
@@ -41,51 +42,45 @@ export function deploymentReport(state,credential,source){
 - 安装目录：${source}
 - GitHub 仓库：https://github.com/makeausername/Photography-Collection（main 分支）
 - 本次初始化源码版本：${state.sourceCommit || '未记录'}
-- 数据库：SQLite，文件 .deployment/data/portfolio.sqlite；无独立数据库用户名或密码，不开放数据库端口。
-- 作品文件与登录资料：.deployment/data/（密码仅保存加盐哈希）。
-- 定时备份：.deployment/backups/；首次安装默认每天北京时间 03:00，保留 7 份。后续以后台保存的计划为准。
-- 访问方式记录在 .deployment/site-access。直连时 Caddy 自动申请并续期公网证书。独立直连的 ACME 账户保存在 .deployment/caddy-data/，Cloudflare 模式需自行维护 .deployment/origin/ 下的源站证书。
+- 数据库：SQLite，文件 ${dataDir}/portfolio.sqlite；无独立数据库用户名或密码，不开放数据库端口。
+- 作品文件与登录资料：${dataDir}/（密码仅保存加盐哈希）。
+- 定时备份：${backupDir}/；首次安装默认每天北京时间 03:00，保留 7 份。后续以后台保存的计划为准。
+- 访问方式记录在 .deployment/site-access。${manualTLS?'本站使用 .deployment/tls/ 下的自备证书，须自行续期。':'默认直连时 Caddy 自动申请并续期公网证书。'}独立直连的 ACME 账户保存在 .deployment/caddy-data/，Cloudflare 模式需自行维护 .deployment/origin/ 下的源站证书。
 - 部署环境：.deployment/deploy.env；初始凭据：.deployment/credentials.json；本资料：.deployment/部署资料.md。
 - 上述资料目录不进入 Git、不进入镜像构建上下文，不由网站提供下载；请用 SSH / SFTP 下载本文件到自己的设备。
 - 图片默认保存在本地。OSS 需要真实 Bucket、域名和授权配置，不会自动创建或购买云资源。
 
 ## 维护命令
 
-在安装目录执行：
+使用脚本的绝对路径。旧共享站请从原登记目录执行（本项目旧站为 /root）。
 
 ~~~bash
-cd ${quote}
-sudo bash deploy.sh status
-sudo bash deploy.sh logs
-sudo bash deploy.sh verify
-sudo bash deploy.sh stop
-sudo bash deploy.sh start
+sudo bash ${quote}/deploy.sh status
+sudo bash ${quote}/deploy.sh logs
+sudo bash ${quote}/deploy.sh verify
+sudo bash ${quote}/deploy.sh backup
+sudo bash ${quote}/deploy.sh update
 ~~~
 
-更新：本地修改并推送到 GitHub 后，先在后台“存储与备份”生成并下载完整备份，再在服务器执行：
-
-~~~bash
-cd ${quote}
-sudo bash deploy.sh update
-~~~
-
-该命令自动从 GitHub main 拉取并快进更新，再构建部署。源码有本地修改、历史分叉或远端包含私密目录时会停止，不强制重置。也可运行 sudo bash update.sh，效果相同。
+更新前请先保存完整备份。在线更新仅快进 GitHub main，拒绝覆盖本地修改。独立站使用新版离线包时，运行包内 install-offline.sh。外部数据目录和备份目录以 .deployment/locations 中的两行绝对路径为准，默认目录仅适用于未指定盘位的部署。
 
 服务器的 OSS 等个性配置放在 .deployment/compose.override.yaml（权限 600），不要修改受 Git 跟踪的 deploy/compose.yaml。更新自动读取并保留私密配置。
 
-更新不重置数据库、管理员密码或证书。构建失败会停止更新；启动失败可查看日志并还原上一版源码后重试。脚本不会自动做代码回滚。
+更新不重置数据库、管理员密码或证书。原应用及代理均在运行时，切换失败会尝试恢复前一版运行镜像。不会重置 Git 源码或自动降级数据库。请检查日志并复核 HTTPS。
 
 共享部署的证书与网关登记保存在 /opt/site-gateway，须由服务器管理员另行备份。独立部署沿用本站的证书目录。保留 .deployment/site-mode 以便重新安装时沿用原有部署方式。
 
 ## 备份与恢复
 
-定时归档与网站默认在同一台服务器，请定期下载或同步到独立设备。可将独立磁盘挂载到 .deployment/backups/，保持 UID/GID 1000 可写；容器路径固定为 /app/backups。
+定时归档与网站默认在同一台服务器，请定期下载或同步到独立设备。请保持备份目录 UID/GID 1000 可写；容器路径固定为 /app/backups。
 
-完整迁移：先停止服务，将整个 .deployment 目录安全复制到新服务器的源码目录下，保留权限（包含证书、密码哈希和初始凭据）。更新 DNS 后运行 sudo bash deploy.sh；安装目录可变，域名保持一致。不要同时在两台机器上写同一份数据。
+跨服务器恢复时先安装目标站。请勿直接覆盖部署配置、管理员凭据或网关登记。将完整备份与同名 .sha256 上传到私有目录后运行下列命令。也可以追加从原后台保存的 SHA-256。只在确认替换当前作品库后输入 RESTORE。
 
-仅恢复后台下载的作品归档：先停止服务并保留旧数据，将归档解压到全新的 .deployment/data/（不要套额外子目录）。归档不含密码和证书。将旧 credentials.json 移到安全备份位置，再运行 sudo bash deploy.sh；会生成新的管理员密码及本资料。不要覆盖运行中的数据库，也不要把旧 -wal/-shm 文件与恢复的数据库混在一起。
+~~~bash
+sudo bash ${quote}/deploy.sh restore /root/backup.tar.gz
+~~~
 
-不要删除 .deployment，不要将备份或凭据目录放到公开网站根目录。服务器快照或目录复制必须在停服后进行。
+该操作保留目标站管理员、统计及备份计划，原库单独留存。仅支持完整归档恢复到本地存储，轻量归档或 OSS 迁移请参阅《备份与恢复.md》。自备证书需要自行续期。
 
 ## 上线后核对
 
@@ -127,7 +122,9 @@ function writeReport(directory,state,credential,source){
   const auth=readJSON(path.join(directory,'data','admin.json'));
   const expected=credential?.password? scryptSync(credential.password,auth.salt,64):null;
   const passwordCurrent=!!expected && /^[a-f0-9]{128}$/.test(auth.hash) && timingSafeEqual(expected,Buffer.from(auth.hash,'hex'));
-  privateWrite(path.join(directory,'部署资料.md'),deploymentReport(state,{...credential,passwordCurrent},source));
+  const paths=path.join(directory,'locations');
+  const locations=existsSync(paths)?readFileSync(paths,'utf8').trim().split(/\r?\n/):[];
+  privateWrite(path.join(directory,'部署资料.md'),deploymentReport(state,{...credential,passwordCurrent},source,locations,existsSync(path.join(directory,'tls'))));
 }
 export function verifyDeploymentReport(directory,source){
   const state=readJSON(path.join(directory,'deployment.json'));state.verifiedAt=new Date().toISOString();privateWrite(path.join(directory,'deployment.json'),JSON.stringify(state,null,2));

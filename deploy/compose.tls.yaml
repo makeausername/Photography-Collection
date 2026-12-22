@@ -1,0 +1,5 @@
+services:
+  caddy:
+    volumes:
+      - ./Caddyfile.tls:/etc/caddy/Caddyfile:ro
+      - ../.deployment/tls:/etc/caddy/tls:ro
