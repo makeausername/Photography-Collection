@@ -1,6 +1,6 @@
 import { acceptsEnquiries } from './contact.js';
 import { readMedia, baseCache } from './panorama-stream.js';
-import { mountPanorama } from './panorama.js';
+import { mountPanorama,preloadScenes,clearScenes } from './panorama.js';
 import { bindPhotoSwipe, bindPhotoPan } from './photo-gestures.js';
 import { track } from './insights.js';
 import { loadBrowseState, saveBrowseState } from './browse-state.js';
@@ -212,13 +212,16 @@ async function init(){
 for (const [kind,list] of Object.entries(collections)) {
   if (list.button) list.button.onclick = () => loadList(kind,list.firstPage,list.firstPage,true);
 }
+let trail=[];
 function open(work, info = null, scope = page === 'home' ? 'featured' : 'library', prepared = null) {
   resetSwipe();
   resetPan();
   viewerRequest?.abort();
   viewerRequest = null;
   const ticket = ++viewerTicket;
-  player?.destroy(); player = null;
+  const keep=work.kind==='panorama' && !!player;
+  const reuse=keep?player.release():null;
+  player?.destroy(keep); player = null;
   bases.stopExcept(work.id);
   clearPosters();
   currentWork = work;track('view',work.id);
@@ -228,6 +231,7 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
     setImmersive(false);
     setInfo(!landscape.matches);
   }
+  stage.before(navigationError,busy);
   stage.replaceChildren();
   stage.classList.remove('photo-zoomed');
   $('#photo-zoom').hidden=work.kind!=='photo';
@@ -279,10 +283,13 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
     displayPhoto(prepared || image(work,false));
     return;
   }
+  stage.append(navigationError,busy);
   const poster=prepared || cardPoster(work.id) || image(work);
+
   player=mountPanorama(stage,work,poster,info?.panorama,()=>{
     if(ticket===viewerTicket)warmPosters();
-  },bases);
+  },bases,(id,back)=>requestWork(id,false,false,back?'back':'visit'),reuse,trail.at(-1));
+  player.updateScenes(info?.scenes);
 }
 
 // Reuse decoded, protected pixels. Don't request the no-store card again.
@@ -315,7 +322,7 @@ function warmPosters(){
   if(neighbors.preload?.length && !navigator.connection?.effectiveType?.includes('2g')){
     clearTimeout(warmTimer);
     const items=neighbors.preload;
-    warmTimer=setTimeout(()=>bases.warm(items),350);
+    warmTimer=setTimeout(()=>player?.sphere?preloadScenes(neighbors.scenes||[]):bases.warm(items),350);
   }
   for(const id of [neighbors.next,neighbors.previous]){
     if(!id || posters.has(id) || cardSource(id)?.naturalWidth)continue;
@@ -338,6 +345,7 @@ function nextPoster(work){
 const viewer = $('#viewer-dialog'), stage = $('#viewer-stage');
 const landscape = matchMedia('(orientation:landscape) and (max-height:540px)');
 const previous = $('#viewer-previous'), next = $('#viewer-next'), retry = $('#viewer-retry');
+const navigationError=$('#viewer-error');
 const busy=el('span','viewer-busy','正在切换作品…');
 busy.hidden=true;
 busy.setAttribute('role','status');
@@ -348,7 +356,7 @@ function setNeighbors(info) {
   previous.disabled = !info.previous;
   next.disabled = !info.next;
 }
-async function requestWork(id, initial = false, animate = false) {
+async function requestWork(id, initial = false, animate = false, route='browse') {
   if (viewerRequest?.workId === id) return;
   viewerRequest?.abort();
   const request = viewerRequest = new AbortController();
@@ -369,10 +377,16 @@ async function requestWork(id, initial = false, animate = false) {
   try {
     const info = await readMedia('/api/work/'+encodeURIComponent(id)+'?'+p,request.signal,
       response=>response.json(),pano?{timeout:7000}:{timeout:12000,retries:0});
+    // During a PSV fade only the newest navigation may claim the next frame.
+    // The metadata fetch can overlap the fade without creating another WebGL context.
+    if(!initial && info.work.kind==='panorama' && player?.switching)await player.switching;
     if (request !== viewerRequest || !viewer.open) return;
-    if (initial) setNeighbors(info);
+    request.signal.throwIfAborted();
+    if (initial){setNeighbors(info);player?.updateScenes(info.scenes);}
     else if(info.work.kind==='panorama'){
-      // A failed or slow poster must never block the independent six-face load.
+      if(route==='back')trail.pop();
+      else if(route==='visit')trail=[...trail.slice(-19),currentWork.id];
+      else trail=[];
       open(info.work,info,viewerScope,nextPoster(info.work));
     }else {
       // Keep the old frame and its metadata together until the next image is ready.
@@ -390,7 +404,7 @@ async function requestWork(id, initial = false, animate = false) {
     if (request !== viewerRequest || !viewer.open) return;
     player?.pause(false);
     $('#viewer-error').hidden = false;
-    retry.onclick = () => requestWork(id, initial, animate);
+    retry.onclick = () => requestWork(id, initial, animate, route);
   } finally {
     clearTimeout(timeout);
     if (request === viewerRequest) viewerRequest = null;
@@ -478,9 +492,10 @@ viewer.addEventListener('close', () => {
   resetSwipe();
   resetPan();
   clearPosters();
-  bases.clear();
+  bases.clear();clearScenes();trail=[];
   player?.destroy();
   player = null;
+  stage.before(navigationError,busy);
   document.body.append($('#toast'));
   $('#toast').hidden = true;
   stage.replaceChildren();

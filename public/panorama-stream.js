@@ -25,6 +25,89 @@ export async function readMedia(url, signal, parse, {timeout=6500, priority='hig
 
 export const unavailable=error=>[401,403,404,409,410].includes(error?.status);
 
+// Scoped to one work revision. A change of view or tier only suspends the
+// deadline; forgetting it here would give each turn a fresh retry budget.
+export function tileRecovery({signal,needed,paused,wake,warning,recovered}){
+  const failed=new Map(),delays=[1500,4000,10000];
+  let timer,deadline,notified=false,muted=false,probeAfter=0;
+  const suspended=()=>paused()||globalThis.document?.hidden||globalThis.navigator?.onLine===false;
+  const exhausted=state=>state?.count>delays.length;
+  const due=state=>exhausted(state)?Math.max(probeAfter,state.at):state.at;
+  function sync(){
+    let next=Infinity,visible=false;
+    for(const [cell,state] of failed){
+      if(!needed(cell))continue;
+      visible=true;
+      if(state.at)next=Math.min(next,due(state));
+    }
+    if(!failed.size){muted=false;probeAfter=0;}
+    if(notified!==visible){
+      notified=visible;
+      if(visible)warning(muted);else recovered?.();
+    }
+    if(signal.aborted||suspended())next=Infinity;
+    if(next===deadline)return;
+    clearTimeout(timer);
+    deadline=next;
+    if(Number.isFinite(next))timer=setTimeout(resume,Math.max(0,next-Date.now()));
+  }
+  function resume(online=false){
+    if(signal.aborted||!failed.size)return;
+    let changed=false;
+    if(!suspended())for(const [cell,state] of failed){
+      if(!state.transient||!needed(cell))continue;
+      if(!state.at){changed=true;continue;}
+      if(online===true||due(state)<=Date.now()){
+        // After the normal rounds, let only one overdue tile test the
+        // connection. A successful probe can unblock the other visible tiles.
+        if(exhausted(state))probeAfter=Date.now()+10000;
+        state.at=0;
+        changed=true;
+      }
+    }
+    // A timer may fire a fraction early, or while the tab is suspended.
+    clearTimeout(timer);deadline=undefined;
+    sync();
+    if(changed)wake();
+  }
+  globalThis.addEventListener?.('online',()=>resume(true),{signal});
+  globalThis.document?.addEventListener('visibilitychange',()=>resume(),{signal});
+  signal.addEventListener('abort',()=>{clearTimeout(timer);failed.clear();},{once:true});
+  return {
+    blocked(cell){
+      const state=failed.get(cell);
+      return !!state&&(!!state.at||!needed(cell)||suspended());
+    },
+    retries:cell=>exhausted(failed.get(cell))?0:1,
+    dismiss(){muted=true;},
+    fail(cell,error){
+      if(signal.aborted)return;
+      const count=(failed.get(cell)?.count||0)+1;
+      const transient=!error?.status||error.status===408||error.status>=500;
+      const delay=delays[count-1]??Math.min(60000,10000*2**(count-delays.length-1));
+      const at=transient?Date.now()+delay:Infinity;
+      failed.set(cell,{count,at,transient});
+      sync();
+    },
+    done(cell){
+      const state=failed.get(cell);
+      if(!state)return;
+      failed.delete(cell);
+      if(exhausted(state)){
+        for(const [key,other] of failed){
+          if(other.transient&&exhausted(other)&&needed(key))other.at=0;
+        }
+        wake();
+      }
+      sync();
+    },
+    update(){if(failed.size)sync();},
+    retry(){
+      failed.clear();sync();
+    }
+  };
+}
+
 // The six frames are concatenated WebPs in the same order as the server.
 const sides='frlbud';
 function basePath(id){return '/panorama/'+encodeURIComponent(id);}
@@ -118,8 +201,11 @@ async function decodeTile(response){
 
 // The renderer supplies stable nodes, ordered by level and angular distance.
 // All six base textures stay resident. Detail is disposable and never blocks a turn.
-export function tileStream({signal, onBaseError, onDetailError, onProgress, preloaded, read=readMedia}){
+export function tileStream({signal, onBaseError, onDetailError, onRecovered, redraw, onProgress, preloaded, read=readMedia}){
   const pending=new Map();
+  let view=[];
+  const recovery=tileRecovery({signal,needed:path=>view.some(n=>n.path===path),paused:()=>paused,
+    warning:onDetailError,recovered:onRecovered,wake:()=>redraw?.()});
   let paused=false, complete=false, uploaded=0, baseFailure;
   const cancel=node=>{
     pending.get(node).abort();
@@ -145,10 +231,11 @@ export function tileStream({signal, onBaseError, onDetailError, onProgress, prel
           return decodeTile(blob);
         } : decodeTile;
         bitmap=await read(url,controller.signal,parse,
-          {priority:base?'high':'low',timeout:base?3600:9000});
+          {priority:base?'high':'low',timeout:base?3600:9000,retries:recovery.retries(node.path)});
       }
       if(controller.signal.aborted)return;
       upload(node,bitmap);
+      recovery.done(node.path);
       if(base){
         if(blob)preloaded.set(url,blob);
         onProgress?.(++uploaded);
@@ -159,7 +246,8 @@ export function tileStream({signal, onBaseError, onDetailError, onProgress, prel
       if(node.level===1){
         if(unavailable(error))onBaseError(error);
         else baseFailure=error;
-      }else onDetailError();
+      }else if(unavailable(error))onBaseError(error);
+      else recovery.fail(node.path,error);
     }finally{
       bitmap?.close?.();
       if(pending.get(node)===controller)pending.delete(node);
@@ -169,18 +257,25 @@ export function tileStream({signal, onBaseError, onDetailError, onProgress, prel
   }
   return {
     get ready(){return complete;},
+    dismiss:recovery.dismiss,
+    retry(){recovery.retry();redraw?.();},
     pause(value){
       paused=value;
+      recovery.update();
       if(!paused && baseFailure && !signal.aborted)onBaseError(baseFailure);
       if(paused)pending.forEach((_,node)=>cancel(node));
+      else redraw?.();
     },
     schedule(nodes,upload){
       if(signal.aborted || paused)return;
+      view=nodes;
+      recovery.update();
       complete=nodes.length>=6 && nodes.slice(0,6).every(n=>n.level===1 && n.textureLoaded===2);
       for(const node of pending.keys())if(!nodes.includes(node))cancel(node);
       for(const node of nodes){
         if(node.level>1 && (!complete || paused))break;
         if(pending.size>=(complete?3:6))break;
+        if(node.level>1&&node.textureLoaded!==2)node.textureLoaded=recovery.blocked(node.path)?1:0;
         if(!node.textureLoaded && !pending.has(node))void load(node,upload);
       }
     }

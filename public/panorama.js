@@ -1,6 +1,22 @@
 import { readMedia, tileStream, unavailable } from './panorama-stream.js';
+import { movedPast } from './panorama-hotspots.js';
 
-export function mountPanorama(stage, work, poster, initialConfig, onReady, bases) {
+let engine,compat,preferred='auto';
+function classicRenderer(){
+  if(window.pannellum)return Promise.resolve();
+  if(!compat)compat=new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    script.src='/vendor/pannellum/portfolio.js';
+    script.onload=resolve;
+    script.onerror=()=>{compat=null;script.remove();reject(Error('兼容播放器加载失败'));};
+    document.head.append(script);
+  });
+  return compat;
+}
+const classic=new URLSearchParams(location.search).get('viewer')==='classic';
+export function preloadScenes(scenes){if(!classic)engine?.preload(scenes,preferred);}
+export function clearScenes(){engine?.clearBases();}
+export function mountPanorama(stage, work, poster, initialConfig, onReady, bases, navigate, reuse, back) {
   const life = new AbortController();
   const on = (node, event, fn, opts={}) => node.addEventListener(event, fn, {...opts,signal:life.signal});
   const node = (tag, cls, label='') => {
@@ -9,7 +25,14 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     element.textContent = label;
     return element;
   };
-  const canvas = node('div','panorama-player');
+  let transferred=false;
+  let switching,finish;
+  function settled(){
+    finish?.();
+    switching=finish=null;
+  }
+  const canvas = reuse?.container || node('div','panorama-player');
+  life.signal.addEventListener('abort',()=>reuse?.dispose(),{once:true});
   canvas.tabIndex = 0;
   canvas.setAttribute('aria-label','全景画面，方向键环顾，双击缩放');
   const status = node('div','pano-status');
@@ -41,6 +64,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
       if(sibling!==stage && sibling.id!=='toast')sibling.inert=full();
     }
     requestAnimationFrame(resize);
+    if(ready)wake();
   }
   function leave() {
     stage.classList.remove('window-full');
@@ -66,26 +90,107 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
   const actions=[button('放大',()=>instance.setHfov(instance.getHfov()-15,0)),
     button('缩小',()=>instance.setHfov(instance.getHfov()+15,0)),button('复位',reset)];
   controls.append(...actions,fullscreen);
+  let idle,sceneItems=[],toolsOpen=false;
+  const tools=node('div','pano-tools');
+  const sceneList=node('div','pano-scenes');
+  const extra=button('更多',()=>{toolsOpen=!toolsOpen;showTools();});
+  extra.setAttribute('aria-label','全景选项');
+  const spin=button('自动旋转',()=>instance.rotate());
+  const gyro=button('陀螺仪',async()=>{
+    try{gyro.setAttribute('aria-pressed',String(await instance.gyro()));}
+    catch{hint.textContent='请允许设备方向访问后重试';hint.hidden=false;}
+  });
+  const quality=node('select','pano-quality');
+  quality.setAttribute('aria-label','画质');
+  for(const [value,title] of [['auto','自动'],['hd','高清'],['ultra','超高清']])quality.add(new Option(title,value));
+  quality.value=preferred;
+  quality.onchange=()=>{preferred=quality.value;instance?.tiles?.quality(preferred);};
+  const detail=node('span','pano-detail');
+  const retryDetail=button('重试高清',null);
+  retryDetail.hidden=true;
+  const backButton=button('返回上一场景',()=>navigate(back,true));
+  backButton.className='pano-back';
+  backButton.hidden=!back;
+  const scenes=button('场景',()=>{sceneList.hidden=!sceneList.hidden;scenes.setAttribute('aria-expanded',String(!sceneList.hidden));});
+  extra.hidden=tools.hidden=sceneList.hidden=gyro.hidden=scenes.hidden=true;
+  controls.append(extra);
+  tools.append(quality,spin,gyro,scenes);
+  stage.append(tools,sceneList,backButton,detail);
+  // The retry button or a larger system font may wrap either toolbar.
+  // Keep the scene strip above the actual rows, including safe-area padding.
+  const toolbarSize=new ResizeObserver(()=>{
+    const bottom=Math.max(44,controls.offsetHeight)+6;
+    tools.style.setProperty('--controls-offset',bottom+'px');
+    sceneList.style.setProperty('--tools-offset',(bottom+Math.max(44,tools.offsetHeight)+7)+'px');
+  });
+  toolbarSize.observe(controls);toolbarSize.observe(tools);
+  life.signal.addEventListener('abort',()=>toolbarSize.disconnect(),{once:true});
+  function showTools(){
+    detail.hidden=tools.hidden=!toolsOpen;extra.setAttribute('aria-expanded',String(toolsOpen));
+    if(!toolsOpen){sceneList.hidden=true;scenes.setAttribute('aria-expanded','false');}
+  }
+  function updateScenes(items){
+    sceneItems=items||[];
+    scenes.hidden=!sceneItems.length;
+    sceneList.replaceChildren();
+    for(const item of sceneItems){
+      const link=button('',()=>navigate(item.id));
+      const image=node('img');image.alt='';image.loading='lazy';image.src=item.preview;
+      link.append(image,node('span','',item.title));sceneList.append(link);
+    }
+  }
+  const wake=()=>{
+    if(!ready)return;
+    clearTimeout(idle);controls.hidden=false;
+    idle=setTimeout(()=>{
+      if(!toolsOpen && !controls.querySelector(':focus-visible') && full())controls.hidden=true;
+    },3200);
+  };
+  on(stage,'pointermove',event=>{if(event.pointerType!=='touch')wake();});
+  // Keep controls asleep during touch drags to avoid a layout and repaint on
+  // the first moving frame. A deliberate tap still wakes them on pointerup.
+  on(stage,'pointerdown',event=>{
+    if(event.pointerType!=='touch'||!controls.hidden||!canvas.contains(event.target))wake();
+  });
+  on(stage,'keydown',wake);
+  on(canvas,'keydown',e=>{
+    if(!instance?.turn)return;
+    const delta={ArrowLeft:[-5,0],ArrowRight:[5,0],ArrowUp:[0,5],ArrowDown:[0,-5]}[e.key];
+    if(delta){e.preventDefault();instance.turn(...delta);}
+  });
   let start, tap, single;
   on(canvas,'pointerdown',event=>{
-    start=event.isPrimary?[event.clientX,event.clientY]:null;
+    const wasHidden=controls.hidden;
+    clearTimeout(single);
+    toolsOpen=false;showTools();
+    start=event.isPrimary&&event.button===0?{id:event.pointerId,x:event.clientX,y:event.clientY,wasHidden}:null;
+    if(!start)tap=null;
     hint.hidden=true;
   });
+  on(canvas,'pointermove',event=>{
+    if(start?.id===event.pointerId&&movedPast(start,event,8))start=tap=null;
+  });
+  on(canvas,'pointercancel',()=>{start=tap=null;clearTimeout(single);});
+  on(canvas,'pointerleave',()=>{if(start)start=tap=null;});
   on(canvas,'pointerup',event=>{
-    if(!ready || !start || Math.hypot(event.clientX-start[0],event.clientY-start[1])>8) return;
+    const down=start;
+    start=null;
+    if(!ready||down?.id!==event.pointerId||movedPast(down,event,8)){tap=null;return;}
     clearTimeout(single);
     if(tap && performance.now()-tap.time<310 && Math.hypot(event.clientX-tap.x,event.clientY-tap.y)<35){
       tap=null;
       instance.setHfov(instance.getHfov()<hfov-1?hfov:Math.max(40,hfov*.6),0);
     }else{
       tap={x:event.clientX,y:event.clientY,time:performance.now()};
-      single=setTimeout(()=>{controls.hidden=!controls.hidden;},315);
+      const hide=!down.wasHidden;
+      single=setTimeout(()=>{if(!toolsOpen){if(hide)controls.hidden=true;else wake();}},315);
     }
   });
   function stopTimers(){
-    clearTimeout(timer); clearTimeout(probe); clearTimeout(fade); clearTimeout(single);
+    clearTimeout(idle);clearTimeout(timer); clearTimeout(probe); clearTimeout(fade); clearTimeout(single);
   }
   function stop(){
+    settled();
     generation++;
     start=tap=null;
     stopTimers();
@@ -93,23 +198,55 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     request?.abort();
     instance?.destroy();
     instance=null;
-    canvas.replaceChildren();
+    if(!transferred&&!reuse)canvas.replaceChildren();
+    delete canvas.dataset.engine;delete canvas.dataset.tiles;delete canvas.dataset.level;
+    toolsOpen=false;showTools();extra.hidden=gyro.hidden=true;
+    retryDetail.hidden=true;
   }
-  async function load(simple=false, refresh=false){
+  async function load(simple=false, refresh=false, legacy=classic){
     stop();
     const ticket=generation;
-    let degraded=false;
+    let degraded=false,dismissed=false;
+    function retryTiles(){
+      if(ticket!==generation)return;
+      recovered();
+      stream.retry();
+    }
+    retryDetail.onclick=retryTiles;
+    function recovered(){
+      if(ticket!==generation||!degraded)return;
+      degraded=false;
+      retryDetail.hidden=true;
+      if(ready)status.hidden=true;
+    }
+    function warning(silent=false){
+      if(degraded)return;
+      dismissed=silent;
+      degraded=true;
+      detailWarning();
+    }
+    function showRetry(){
+      status.hidden=true;
+      (instance?.tiles?tools:controls).append(retryDetail);
+      retryDetail.hidden=false;
+    }
     function detailWarning(){
       if(!ready || !degraded || ticket!==generation)return;
+      if(dismissed)return showRetry();
       hint.hidden=true;
       status.classList.add('detail-warning');
       status.hidden=false;
-      status.replaceChildren(node('span','','部分高清细节未加载'),button('重试',()=>load(false,true)),
-        button('关闭',()=>{status.hidden=true;}));
+      status.replaceChildren(node('span','','部分高清细节未加载'),button('重试',retryTiles),
+        button('关闭',()=>{
+          dismissed=true;
+          stream.dismiss();
+          showRetry();
+        }));
     }
     status.classList.remove('detail-warning');
     ready=false;
-    poster.hidden=false;
+    if(!poster.isConnected)canvas.after(poster);
+    poster.hidden=!!reuse;
     canvas.style.pointerEvents='none';
     hint.hidden=true;
     actions.forEach(b=>b.disabled=true);
@@ -120,10 +257,15 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     canvas.tabIndex=0;
     request=new AbortController();
     let multi=false;
+    if(reuse){
+      status.hidden=true;
+      probe=setTimeout(()=>{if(!ready&&ticket===generation)status.hidden=false;},650);
+    }
     function failed(error){
       if(ticket!==generation)return;
       // A transient network failure must not strand the visitor on a poster.
       // A withdrawn / replaced work must not be replayed from memory.
+      if(reuse){reuse.dispose();reuse=null;}
       const denied=unavailable(error);
       if(multi && !simple && !denied){
         load(true);
@@ -132,6 +274,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
       stop();
       ready=false;
       poster.hidden=denied;
+      if(denied){poster.remove();engine?.clearBases();}
       hint.hidden=true;
       actions.forEach(b=>b.disabled=true);
       controls.hidden=status.hidden=false;
@@ -170,7 +313,36 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
       }else config=(!refresh && initialConfig) || await readMedia('/api/panorama/'+encodeURIComponent(work.id),
         request.signal,response=>response.json());
       if(ticket!==generation)return;
-      if(config.multiRes){
+      const useSphere=!simple&&!legacy&&config.sphere;
+      if(useSphere){
+        try{
+          engine=await import('/vendor/sphere.js');
+          if(ticket!==generation)return;
+          const player=await engine.sphere({container:canvas,work,config,signal:request.signal,yaw,pitch,hfov,reuse,callbacks:{
+            switching(){switching=new Promise(resolve=>{finish=resolve;});},
+            quality:preferred,
+            progress(text){detail.textContent=text;},
+            removed(){failed({status:404});},
+            warning,recovered,
+            spin(value){spin.setAttribute('aria-pressed',String(value));spin.textContent=value?'停止旋转':'自动旋转';},
+            gyro(enabled){gyro.hidden=false;gyro.setAttribute('aria-pressed',String(enabled));},
+            navigate
+          }});
+          if(ticket!==generation)return;
+          reuse=null;instance=player;
+          stream=player.tiles;
+          stream.pause(paused);stream.quality(quality.value);
+          extra.hidden=false;
+          quality.hidden=!config.sphere.levels.length;
+          sync();
+        }catch(error){
+          if(ticket!==generation)return;
+          if(unavailable(error))return failed(error);
+          if(reuse){reuse.dispose();reuse=null;}
+          console.warn('高清播放器暂时不可用，改用兼容模式。',error);
+          return load(false,true,true);
+        }
+      }else if(config.multiRes){
         multi=true;
         clearTimeout(timer);
         timer=setTimeout(failed,9000);
@@ -179,16 +351,22 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
         if(ticket!==generation)return;
         stream=tileStream({preloaded,signal:request.signal,onBaseError:failed,
           onProgress(count){if(ticket===generation)progress.textContent='全景基础画面 · '+count+' / 6';},
-          onDetailError(){if(!degraded){degraded=true;detailWarning();}}});
+          onDetailError:warning,onRecovered:recovered,redraw:()=>instance?.setUpdate(false)});
         stream.pause(paused);
       }
-      instance=window.pannellum.viewer(canvas,{...config, posterFrame, scheduleTiles:stream?.schedule, autoLoad:true,showControls:false,
+      if(!useSphere){
+        await classicRenderer();
+        if(ticket!==generation)return;
+        canvas.dataset.engine='pannellum';
+        sync();
+      }
+      if(!useSphere)instance=window.pannellum.viewer(canvas,{...config, posterFrame, scheduleTiles:stream?.schedule, autoLoad:true,showControls:false,
         yaw,pitch,hfov,minHfov:40,maxHfov:120,mouseZoom:true,doubleClickZoom:false,
         backgroundColor:[1/255,2/255,3/255],compass:false});
-      instance.on('error',()=>queueMicrotask(failed));
+      if(!useSphere)instance.on('error',()=>queueMicrotask(failed));
       function checkFrame(){
         if(ticket!==generation)return;
-        if(stream && !stream.ready){
+        if(!useSphere && stream && !stream.ready){
           probe=setTimeout(checkFrame,50);
           return;
         }
@@ -197,10 +375,12 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
           if(ticket!==generation)return;
           canvas.style.pointerEvents='';
           ready=true;
+          settled();
           if(!simple)onReady?.();
           const surface=instance.getRenderer()?.getCanvas();
           if(surface)surface.addEventListener('webglcontextlost',failed,{once:true,signal:request.signal});
           poster.hidden=status.hidden=true;
+          wake();
           actions.forEach(b=>b.disabled=false);
           hint.hidden=false;
           if(simple){
@@ -220,11 +400,21 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     }catch(error){failed(error);}
   }
   load();
-  return {resize,get ready(){return ready;},pause(value){paused=value;stream?.pause(value);},destroy(){
+  return {resize,updateScenes,get sphere(){return !!instance?.tiles;},get switching(){return switching;},
+    // Before the decoder has claimed the previous viewer, forward its lease
+    // directly. Aborting this load must not dispose that viewer.
+    release(){
+      if(reuse&&!switching){
+        const pending=reuse;
+        reuse=null;transferred=true;
+        return pending;
+      }
+      if(!ready||!instance?.release)return null;
+      transferred=true;return instance.release();
+    },get ready(){return ready;},pause(value){paused=value;stream?.pause(value);},destroy(keepFull=false){
     life.abort();
     dimensions.disconnect();
-    leave();
-    for(const sibling of dialog.children)sibling.inert=false;
+    if(!keepFull){leave();for(const sibling of dialog.children)sibling.inert=false;}
     stop();
   }};
 }

@@ -72,8 +72,8 @@ export function renderStorage(target,info){
   box.append(element('h3','','本地空间用量'));
   if(info.totalBytes && info.freeBytes!==null)box.append(meter('磁盘已用及保留',info.totalBytes-info.freeBytes,info.totalBytes));
   const columns=element('div','meter-columns');
-  columns.append(meter('照片展示缓存',info.cacheBytes,info.cacheLimit),meter('全景切片缓存',info.panoramaCacheBytes,info.panoramaCacheLimit));
-  box.append(columns,element('p','field-help','本地作品文件 '+formatBytes(info.sourceBytes)+'，缩略图 '+formatBytes(info.previewBytes)+'。磁盘容量包括同一分区的其他文件。'));
+  columns.append(meter('照片展示缓存',info.cacheBytes,info.cacheLimit),meter('兼容模式缓存',info.panoramaCacheBytes,info.panoramaCacheLimit));
+  box.append(columns,element('p','field-help','常驻全景切片 '+formatBytes(info.panoramaPyramidBytes||0)+'，不参与缓存轮换。'),element('p','field-help','本地作品文件 '+formatBytes(info.sourceBytes)+'，缩略图 '+formatBytes(info.previewBytes)+'。磁盘容量包括同一分区的其他文件。'));
   target.replaceChildren(cards,box);
   if(warning)target.prepend(element('p','admin-alert','磁盘可用空间不足 2 GiB，建议先腾出空间或扩容。'));
   if(info.provider==='oss')target.append(element('p','field-help',info.bucket+' · '+info.region+'。云端缓存与实际费用请在阿里云查看。'));

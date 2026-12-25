@@ -1,4 +1,5 @@
 import { metadataInputs, batchRows, similar, signature } from './admin-rows.js';
+import { pointsOf,checkPoints } from './panorama-hotspots.js';
 import { acceptsEnquiries } from './contact.js';
 import { mountPreview } from './admin-preview.js';
 import { applyLibraryChange, reconcileEdit, reconcileSettings, withLockedControls, mergeConfig, conflictNotice } from './admin-drafts.js';
@@ -454,7 +455,7 @@ for (const button of document.querySelectorAll('[data-tab]')) button.onclick=()=
 function hasUnsaved() { return journalDirty() || lifecycleDirty() || studioDirty() || settingsDirty || settingsSaving || saving || editDirty || batchDirty || uploading || queue.some(i=>i.state!=='done'); }
 window.addEventListener('beforeunload',e=>{if(hasUnsaved()){e.preventDefault();e.returnValue='';}});
 $('#logout').onclick=async()=>{if(hasUnsaved()&&!confirm('还有未保存的修改或未完成的上传，确定退出？'))return;try{await api('/api/logout',json('POST',{}));settingsDirty=editDirty=batchDirty=false;queue=[];try{sessionStorage.removeItem(locationKey);}catch{}location.reload();}catch(e){toast(e.message);}};
-let tilePoll, tileToken=0, angleView, viewerScript, angleToken=0;
+let tilePoll, tileToken=0, angleView, angleRequest, viewerScript, angleToken=0;
 let angleObserver,angleFrame;
 function fitAnglePreview(){
   cancelAnimationFrame(angleFrame);
@@ -476,8 +477,13 @@ function closeAngles(){
   angleObserver=null;
   cancelAnimationFrame(angleFrame);
   angleToken++;
+  angleRequest?.abort();
+  angleRequest=null;
+  const canvas=$('#angle-canvas');
+  delete canvas.dataset.engine;delete canvas.dataset.level;delete canvas.dataset.tiles;
   angleView?.destroy();
-  angleView=null;
+  $('#hotspot-layout').hidden=true;
+  angleView=null;canvas.replaceChildren();
   $('#angle-canvas').hidden=$('#angle-apply').hidden=true;
   $('#angle-help').textContent='';
 }
@@ -502,21 +508,55 @@ $('#angle-preview').onclick=async()=>{
   const ticket=angleToken;
   help.textContent='正在准备视角预览…';
   try{
-    await loadAngleTools();
-    if(ticket!==angleToken||work!==editingWork||!$('#edit-dialog').open)return;
     const canvas=$('#angle-canvas');
-    canvas.hidden=false;
-    angleView=window.pannellum.viewer(canvas,{type:'equirectangular',panorama:work.preview,autoLoad:true,showControls:false,
-      yaw:+fields.yaw.value,pitch:+fields.pitch.value,hfov:+fields.hfov.value,minHfov:40,maxHfov:120});
-    angleView.on('load',()=>{
-      if(ticket!==angleToken)return;
-      help.textContent='拖动或缩放预览图，选好角度后点击使用并保存作品。';
+    const active=()=>ticket===angleToken&&work===editingWork&&$('#edit-dialog').open;
+    const yaw=+fields.yaw.value,pitch=+fields.pitch.value,hfov=+fields.hfov.value;
+    const instructions='拖动或缩放预览图，选好角度后点击使用并保存作品。';
+    function loaded(){
+      if(!active())return;
+      help.textContent=instructions;
       $('#angle-apply').hidden=false;
       angleObserver=new ResizeObserver(fitAnglePreview);
       angleObserver.observe(canvas);
       angleObserver.observe(canvas.closest('.dialog-scroll'));
       fitAnglePreview();
-    });
+    }
+    const controller=angleRequest=new AbortController();
+    const {signal}=controller;
+    try{
+      const [engine,info]=await Promise.all([import('/vendor/sphere.js'),
+        api('/api/admin/tiles/'+encodeURIComponent(work.id)+'?engine=sphere',{signal})]);
+      if(!active())return;
+      canvas.hidden=false;
+      const unavailable=()=>{if(active())help.textContent='高清预览已过期，请重新打开预览。';};
+      const view=await engine.sphere({container:canvas,work,config:{sphere:{...info,private:true}},
+        yaw,pitch,hfov,signal,callbacks:{quality:'ultra',spin(){},gyro(){},removed:unavailable,
+          warning(){if(active())help.textContent='部分高清细节未加载，可重新打开预览。';},
+          recovered(){if(active())help.textContent=instructions;},
+          crowded(value){
+            const note=$('#hotspot-layout');
+            if(note.hidden===value)note.hidden=!value;
+          }}});
+      if(!active())return;
+      angleView=view;
+      updateHotspots();
+      canvas.addEventListener('keydown',e=>{
+        const delta={ArrowLeft:[-5,0],ArrowRight:[5,0],ArrowUp:[0,5],ArrowDown:[0,-5]}[e.key];
+        if(delta){e.preventDefault();view.turn(...delta);}
+      },{signal});
+      loaded();
+      return;
+    }catch(error){
+      if(!active()||[401,403,404].includes(error.status))throw error;
+      controller.abort();
+      canvas.replaceChildren();
+      await loadAngleTools();
+      if(!active())return;
+    }
+    canvas.hidden=false;
+    angleView=window.pannellum.viewer(canvas,{type:'equirectangular',panorama:work.preview,autoLoad:true,showControls:false,
+      yaw,pitch,hfov,minHfov:40,maxHfov:120});
+    angleView.on('load',loaded);
     angleView.on('error',()=>{if(ticket===angleToken)help.textContent='无法显示预览，仍可手动输入角度。';});
   }catch{if(ticket===angleToken)help.textContent='无法显示预览，仍可手动输入角度。';}
 };
@@ -525,7 +565,7 @@ $('#angle-apply').onclick=()=>{
   const fields=$('#work-form').elements;
   fields.yaw.value=Math.round(angleView.getYaw());
   fields.pitch.value=Math.round(angleView.getPitch());
-  fields.hfov.value=Math.round(angleView.getHfov());
+  fields.hfov.value=Math.max(40,Math.min(120,Math.round(angleView.getHfov())));
   editDirty=true;
   $('#angle-help').textContent='已填入下方视角，保存作品后生效。';
 };
@@ -536,30 +576,125 @@ async function showTiles(work,action='check'){
   button.disabled=true;
   label.textContent='正在检查全景…';
   try{
-    const {state,count}=await api('/api/admin/tiles/'+encodeURIComponent(work.id)+(action==='poll'?'?poll=1':''),action==='refresh'?json('POST',{}):{});
+    const progress=await api('/api/admin/tiles/'+encodeURIComponent(work.id)+'?engine=sphere'+(action==='poll'?'&poll=1':''),action==='refresh'?json('POST',{}):{});
     if(token!==tileToken)return;
-    label.textContent=state==='single'?'已保存为整图模式':state==='error'?'基础画面生成失败，请重试':(state==='running'?'处理中':'基础画面')+' · '+count+' / 6';
-    button.hidden=state==='single';
-    button.disabled=state==='running';
-    if(state==='running'&&$('#edit-dialog').open)tilePoll=setTimeout(()=>showTiles(work,'poll'),700);
+    const {state,count,total,reason}=progress,busy=state==='queued'||state==='running';
+    const source=work.width+' × '+work.height+' · ';
+    label.textContent=source+(state==='error'?'生成失败 · '+reason:state==='queued'?'等待处理':
+      (state==='running'?'正在生成':'已就绪')+(total?' · 高清切片 '+count+' / '+total:' · 整图'));
+    button.hidden=false;
+    button.textContent=state==='error'?'重试生成':total?'重新生成高清切片':'重新生成画面';
+    button.disabled=busy;
+    if(busy&&$('#edit-dialog').open)tilePoll=setTimeout(()=>showTiles(work,'poll'),700);
   }catch{
     if(token===tileToken){button.disabled=false; label.textContent='检查失败，请稍后重试';}
   }
 }
 $('#edit-dialog').addEventListener('close',()=>{closeAngles();tileToken++;clearTimeout(tilePoll);});
-const workLabels={yaw:'水平角',pitch:'俯仰角',hfov:'视野',title:'标题',category:'题材',location:'地点',year:'时间',description:'描述',seriesId:'所属系列',vcgLicenseUrl:'视觉中国链接',tuchongLicenseUrl:'图虫链接',panoramaMode:'全景加载方式',status:'发布状态'};
-const workValues=work=>({...work,yaw:String(work.yaw??0),pitch:String(work.pitch??0),hfov:String(work.hfov??100),status:statusOf(work),panoramaMode:work.panoramaMode||'auto'});
+const workLabels={extraHotspots:'其他漫游热点',hotspotTarget:'热点目标',hotspotYaw:'热点水平角',hotspotPitch:'热点俯仰角',yaw:'水平角',pitch:'俯仰角',hfov:'视野',title:'标题',category:'题材',location:'地点',year:'时间',description:'描述',seriesId:'所属系列',vcgLicenseUrl:'视觉中国链接',tuchongLicenseUrl:'图虫链接',panoramaMode:'全景加载方式',status:'发布状态'};
+const workValues=work=>({...work,extraHotspots:JSON.stringify(work.extraHotspots||[]),hotspotTarget:work.hotspotTarget||'',hotspotYaw:String(work.hotspotYaw??0),hotspotPitch:String(work.hotspotPitch??0),yaw:String(work.yaw??0),pitch:String(work.pitch??0),hfov:String(work.hfov??100),status:statusOf(work),panoramaMode:work.panoramaMode||'auto'});
+function draftPoints(){
+  const f=$('#work-form').elements;
+  return pointsOf({hotspotTarget:f.hotspotTarget.value,hotspotYaw:f.hotspotYaw.value,hotspotPitch:f.hotspotPitch.value,
+    extraHotspots:JSON.parse(f.extraHotspots.value||'[]')});
+}
+function updateHotspots(){
+  const points=draftPoints();
+  const {error,warning}=checkPoints(points);
+  const feedback=$('#hotspot-feedback');
+  feedback.textContent=error||warning||'';
+  feedback.hidden=!feedback.textContent;
+  if(angleView?.setHotspots){
+    const targets=Array.from($('#work-form').elements.hotspotTarget.options);
+    angleView.setHotspots(points.map(p=>({...p,title:targets.find(option=>option.value===p.id)?.text||'目标不可用'})));
+  }
+  return error&&JSON.stringify(points)!==JSON.stringify(pointsOf(editingWork))?error:'';
+}
+function renderExtraHotspots(fields){
+  const list=$('#extra-hotspots'),add=$('#add-hotspot');
+  const points=JSON.parse(fields.extraHotspots.value||'[]');
+  const targets=Array.from(fields.hotspotTarget.options).filter(o=>o.value);
+  function sync(){
+    fields.extraHotspots.value=JSON.stringify(points);
+    editDirty=true;
+    updateHotspots();
+  }
+  function render(){
+    list.replaceChildren();
+    add.disabled=!targets.length||points.length>=11;
+    points.forEach((point,index)=>{
+      const row=make('div','hotspot-row');
+      const label=make('label','','热点 '+(index+2)+' · 点击后前往');
+      const target=make('select');
+      for(const option of targets)target.add(new Option(option.text,option.value));
+      target.value=point.id;
+      target.required=true;
+      target.onchange=()=>{point.id=target.value;sync();};
+      label.append(target);
+      const angles=make('div','angle-fields');
+      const inputs={};
+      for(const [key,name,limit] of [['yaw','水平角 °',180],['pitch','俯仰角 °',90]]){
+        const field=make('label','',name);
+        const input=inputs[key]=make('input');
+        Object.assign(input,{type:'number',min:-limit,max:limit,step:'any',required:true,value:point[key]});
+        input.oninput=()=>{point[key]=input.valueAsNumber;sync();};
+        field.append(input);angles.append(field);
+      }
+      const use=make('button','secondary','用预览中心定位'),remove=make('button','quiet','删除此热点');
+      use.type=remove.type='button';
+      use.onclick=()=>{
+        if(!angleView){$('#angle-preview').click();return;}
+        inputs.yaw.value=point.yaw=Math.round(angleView.getYaw());
+        inputs.pitch.value=point.pitch=Math.round(angleView.getPitch());
+        sync();
+      };
+      remove.onclick=()=>{points.splice(index,1);sync();render();};
+      angles.append(use);row.append(label,angles,remove);list.append(row);
+    });
+  }
+  add.onclick=()=>{
+    const next=targets.find(o=>o.value!==fields.hotspotTarget.value&&!points.some(p=>p.id===o.value))||targets[0];
+    if(!next||points.length>=11)return;
+    const point={id:next.value,yaw:Math.round(angleView?.getYaw()??0),pitch:Math.round(angleView?.getPitch()??0)};
+    const {error}=checkPoints([...draftPoints(),point]);
+    if(error){
+      const feedback=$('#hotspot-feedback');
+      feedback.hidden=false;
+      feedback.textContent='未添加热点。请先移动预览中心或调整已有热点的位置。';
+      return;
+    }
+    points.push(point);
+    sync();render();list.lastElementChild.querySelector('select').focus();
+  };
+  render();
+}
 function fillWork(work,values){
   closeAngles();
   editingWork=work;$('#edit-preview').src=work.preview;$('#edit-preview').alt=work.title;
+  const fields=$('#work-form').elements;
+  fields.hotspotTarget.replaceChildren(new Option('不添加热点',''));
+  for(const target of portfolio.works.filter(w=>w.kind==='panorama'&&w.id!==work.id)){
+    fields.hotspotTarget.add(new Option(target.title+(statusOf(target)==='draft'?'（草稿，暂不展示）':''),target.id));
+  }
+  fields.hotspotTarget.onchange=()=>{$('#hotspot-fields').hidden=!fields.hotspotTarget.value;updateHotspots();};
+  fields.hotspotYaw.oninput=fields.hotspotPitch.oninput=updateHotspots;
+  $('#hotspot-apply').onclick=()=>{
+    if(!angleView){$('#angle-preview').click();return;}
+    fields.hotspotYaw.value=Math.round(angleView.getYaw());
+    fields.hotspotPitch.value=Math.round(angleView.getPitch());
+    updateHotspots();
+    editDirty=true;
+  };
   for(const key of Object.keys(workLabels))$('#work-form').elements[key].value=values[key]??'';
+  fields.hotspotTarget.onchange();
+  renderExtraHotspots(fields);
   $('#pano-editor').hidden=work.kind!=='panorama';
   if(work.kind==='panorama'){
     const mode=$('#work-form').elements.panoramaMode;
     mode.onchange=()=>{
       const tiles=mode.value==='tiles' || (mode.value==='auto' && work.width>=4096);
       $('#panorama-mode-help').textContent=(mode.value==='auto'?'自动按尺寸选择。':'')+
-        (tiles?'先显示完整六面，再按视角加载高清细节。':'整图加载，无需生成切片。');
+        (tiles?'先显示完整全景，再按视角加载高清切片。':'整图加载，无需生成切片。');
     };
     mode.onchange();
     $('#rebuild-tiles').onclick=()=>showTiles(work,'refresh');
@@ -627,10 +762,16 @@ async function saveWorks(batch,request){
 }
 $('#work-form').onsubmit=event=>{
   event.preventDefault();
+  if(editingWork.kind==='panorama'&&updateHotspots()){
+    $('#pano-editor').closest('details')?.setAttribute('open','');
+    $('#hotspot-feedback').scrollIntoView({block:'center'});
+    return;
+  }
   const payload=Object.fromEntries(new FormData(event.target));
   const conflicts=workConflicts.filter(key=>payload[key]!==workValues(editingWork)[key]);
   if(conflicts.length&&!confirm('以下字段在其他窗口也已修改，确定使用当前表单覆盖？\n'+
     conflicts.map(k=>workLabels[k]+'（线上最新值） '+(editingWork[k]||'空')).join('\n')))return;
+  payload.extraHotspots=JSON.parse(payload.extraHotspots||'[]');
   payload.editVersion=editingWork.editVersion;
   return saveWorks(false,()=>api('/api/works/'+editingWork.id,json('PUT',payload)));
 };

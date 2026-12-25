@@ -29,6 +29,8 @@ async function fixture(dir) {
       location:n%2?'青海':'川西',seriesId:n%2||n===10?'':'travel',year:'2025',status:'published',
       width,height,image:'/uploads/'+file,preview:'/uploads/'+file,description:'旅行'});
   }
+  works[8].hotspotTarget=works[9].id;
+  works[8].hotspotYaw=0;works[8].hotspotPitch=0;
   const repo=openPortfolio(dir);
   try {
     repo.save({...repo.load(),works,series:[{id:'travel',title:'川西',description:'',status:'published'}]});
@@ -89,8 +91,8 @@ test('前后台浏览器回归（临时库）',async t=>{
   await once(server.stdout,'data',{signal:AbortSignal.timeout(15000)});
   browser=await chromium.launch({channel:'chrome',headless:true});
   const errors=[];
-  async function page(width,height) {
-    const p=await browser.newPage({viewport:{width,height},hasTouch:width<1000,isMobile:width<1000,locale:'zh-CN'});
+  async function page(width,height,deviceScaleFactor=1) {
+    const p=await browser.newPage({viewport:{width,height},deviceScaleFactor,hasTouch:width<1000,isMobile:width<1000,locale:'zh-CN'});
     p.setDefaultTimeout(7000);
     p.on('pageerror',error=>errors.push(error.message));
     return p;
@@ -104,7 +106,7 @@ test('前后台浏览器回归（临时库）',async t=>{
     const pack='**/panorama/*/base?*';
     await p.route(pack,r=>r.fulfill({status:503}));
     await p.route(tiles,async r=>{await wait;await r.continue();});
-    await p.goto(base+'/panoramas');
+    await p.goto(base+'/panoramas?viewer=classic');
     await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
     await p.locator('.pano-card').first().click();
     await p.waitForSelector('.panorama-player canvas');
@@ -156,7 +158,7 @@ test('前后台浏览器回归（临时库）',async t=>{
         }
         await route.continue().catch(()=>{});
       });
-      await p.goto(base+'/panoramas');
+      await p.goto(base+'/panoramas?viewer=classic');
       await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
       await p.locator('.pano-card').first().click();
       await p.waitForFunction(()=>performance.getEntriesByType('resource').filter(e=>/\/panorama\/[^/]+\/1\//.test(e.name)).length>=5);
@@ -195,7 +197,7 @@ test('前后台浏览器回归（临时库）',async t=>{
     const faces=[];
     try{
       p.on('request',r=>{if(r.url().includes('/base?v=')||/\/panorama\/[^/]+\/1\//.test(r.url()))faces.push(r.url());});
-      await p.goto(base+'/panoramas');
+      await p.goto(base+'/panoramas?viewer=classic');
       await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
       await p.locator('.pano-card').last().click();
       await p.waitForSelector('.pano-controls button:first-child:enabled');
@@ -219,7 +221,7 @@ test('前后台浏览器回归（临时库）',async t=>{
         await gate.promise;
         await route.continue().catch(()=>{});
       });
-      await p.goto(base+'/panoramas');
+      await p.goto(base+'/panoramas?viewer=classic');
       await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
       await p.locator('.pano-card').first().click();
       await p.waitForSelector('#viewer-next:enabled');
@@ -243,7 +245,7 @@ test('前后台浏览器回归（临时库）',async t=>{
       const hold=async route=>{await gate.promise;await route.abort().catch(()=>{});};
       await p.route('**/panorama/*/base?*',hold);
       await p.route('**/panorama/*/1/*/0/0.webp',hold);
-      await p.goto(base+'/panoramas');
+      await p.goto(base+'/panoramas?viewer=classic');
       await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
       await p.waitForFunction(()=>document.querySelector('.pano-card img')?.naturalWidth);
       await p.locator('.pano-card').first().click();
@@ -268,7 +270,7 @@ test('前后台浏览器回归（临时库）',async t=>{
         requests.push(side);
         return broken && side==='b'?route.fulfill({status:503}):route.continue();
       });
-      await p.goto(base+'/panoramas');
+      await p.goto(base+'/panoramas?viewer=classic');
       await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
       await p.locator('.pano-card').first().click();
       const restore=p.getByRole('button',{name:'恢复高清'});
@@ -279,6 +281,495 @@ test('前后台浏览器回归（临时库）',async t=>{
       await p.waitForSelector('.pano-controls button:first-child:enabled');
       assert.ok(!await p.isVisible('.pano-status'));
       assert.equal(requests.join(''),'bbdflrub');
+    }finally{await p.close();}
+  });
+  await t.test('Photo Sphere Viewer · 8K 真切片、画质、旋转、热点、全屏及连续 30 次场景切换',async()=>{
+    const p=await page(1280,720);
+    try{
+      const requests=[];
+      p.on('request',r=>{if(r.url().includes('/hd/'))requests.push(r.url());});
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().click();
+      const ready='.panorama-player[data-engine="sphere"]';
+      await p.waitForSelector(ready);
+      await p.waitForSelector('.pano-controls button:first-child:enabled');
+      await p.click('.pano-controls [aria-label="全景选项"]');
+      await p.selectOption('.pano-quality','ultra');
+      await p.waitForFunction(()=>{const d=document.querySelector('.panorama-player').dataset;return d.level==='8192'&&+d.tiles>0;},null,{timeout:20000});
+      assert.ok(requests.some(url=>/\/hd\/\w+\/4\//.test(url)));
+      await p.click('.pano-tools button:has-text("自动旋转")');
+      await p.waitForSelector('.pano-tools button[aria-pressed=true]');
+      await p.mouse.move(860,330);await p.mouse.down();await p.mouse.move(450,315,{steps:8});await p.mouse.up();
+      await p.waitForSelector('.pano-tools button:has-text("停止旋转")',{state:'hidden'});
+      await p.click('.pano-controls button:has-text("复位")');
+      await p.click('.pano-hotspot');
+      await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='2 / 3');
+      await p.waitForSelector(ready);
+      await p.waitForSelector('.pano-controls button:first-child:enabled');
+      await p.click('[aria-label="全景选项"]');
+      await p.click('.pano-tools button:has-text("场景")');
+      assert.equal(await p.locator('.pano-scenes button').count(),2);
+      await p.locator('.pano-scenes button').first().click();
+      await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='1 / 3');
+      for(let i=0;i<30;i++){
+        await p.waitForSelector(ready);
+        await p.waitForSelector('.pano-controls button:first-child:enabled');
+        await p.click(i%2?'#viewer-previous':'#viewer-next');
+        await p.waitForFunction(n=>document.querySelector('#viewer-position').textContent===n+' / 3',i%2?1:2);
+      }
+      await p.waitForSelector(ready);
+      await p.waitForSelector('.pano-controls button:first-child:enabled');
+      assert.equal(await p.locator('.panorama-player canvas').count(),1);
+      assert.ok(!await p.isVisible('#viewer-error'));
+      assert.ok(requests.filter(url=>url.endsWith('base.webp')).length<=3);
+      await p.click('#pano-fullscreen');
+      await p.waitForFunction(()=>!!document.fullscreenElement||document.querySelector('#viewer-stage').classList.contains('window-full'));
+      await p.keyboard.press('Escape');
+      await p.click('#close-viewer');
+      await p.waitForSelector(ready,{state:'detached'});
+    }finally{await p.close();}
+  });
+  await t.test('高清漫游复用画布和已加载切片，返回保留画质，手机单击可重新显示控件',async()=>{
+    const p=await page(390,844);
+    const urls=[];
+    p.on('request',req=>{if(req.url().includes('/hd/')&&!req.url().endsWith('base.webp'))urls.push(req.url());});
+    try{
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      const settled=()=>p.waitForFunction(()=>document.querySelector('.pano-detail')?.textContent==='8K');
+      await p.waitForSelector('[data-engine=sphere]');
+      await p.tap('[aria-label="全景选项"]');
+      await p.selectOption('.pano-quality','ultra');
+      await settled();
+      const initial=new Set(urls.filter(u=>u.includes('/4/')));
+      assert.ok(initial.size>0);
+      const canvas=await p.locator('.panorama-player canvas').elementHandle();
+      const pos=await canvas.boundingBox();
+      const tap=()=>p.touchscreen.tap(pos.x+pos.width*.2,pos.y+pos.height*.32);
+      await tap();await p.waitForSelector('.pano-controls',{state:'hidden'});
+      await tap();await p.waitForTimeout(430);assert.ok(await p.isVisible('.pano-controls'));
+      await p.tap('#pano-fullscreen');
+      await p.waitForSelector('.pano-controls',{state:'hidden'});
+      const box=await canvas.boundingBox();
+      await p.touchscreen.tap(box.x+box.width*.2,box.y+box.height*.32);
+      await p.waitForTimeout(450);assert.ok(await p.isVisible('#pano-fullscreen'));
+      await p.tap('#pano-fullscreen');
+      await p.waitForFunction(()=>!document.fullscreenElement);
+      await settled();
+      const start=urls.length;
+      await p.tap('.pano-hotspot');
+      await p.waitForSelector('.pano-back');
+      await settled();
+      await p.tap('.pano-back');
+      await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='1 / 3');
+      await settled();
+      assert.equal(await p.locator('.pano-quality').inputValue(),'ultra');
+      assert.ok(await canvas.evaluate(c=>c===document.querySelector('.panorama-player canvas')));
+      assert.equal(urls.slice(start).filter(u=>initial.has(u)).length,0);
+      assert.equal(await p.isVisible('.pano-back'),false);
+    }finally{await p.close();}
+  });
+  await t.test('全屏热点和返回路径的请求都可以在原地重试',async()=>{
+    const p=await page(390,844);
+    try{
+      let fail=false;
+      await p.route('**/api/work/**',r=>fail?r.fulfill({status:503}):r.continue());
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.waitForSelector('.pano-controls button:first-child:enabled');
+      await p.tap('#pano-fullscreen');
+      await p.waitForFunction(()=>document.fullscreenElement||document.querySelector('.window-full'));
+      for(const [control,number] of [['.pano-hotspot',2],['.pano-back',1]]){
+        fail=true;
+        await p.tap(control);
+        await p.waitForSelector('#viewer-stage #viewer-retry');
+        assert.ok(await p.locator('#viewer-retry').evaluate(el=>!el.closest('[inert]')));
+        fail=false;
+        await p.tap('#viewer-retry');
+        await p.waitForFunction(n=>document.querySelector('#viewer-position').textContent===n+' / 3',number);
+        await p.waitForSelector('.pano-controls button:first-child:enabled');
+        assert.equal(await p.isVisible('.pano-back'),number===2);
+        assert.ok(await p.evaluate(()=>document.fullscreenElement!==null||!!document.querySelector('.window-full')));
+      }
+    }finally{await p.close();}
+  });
+  await t.test('移动端快速切景不等待淡入，单一画布且预取仅覆盖相邻中心',async()=>{
+    const p=await page(390,844);
+    try{
+      await p.addInitScript(()=>Object.defineProperty(navigator,'connection',{value:undefined}));
+      const ids=await fetch(base+'/api/library?kind=panorama').then(r=>r.json()).then(d=>d.works.map(w=>w.id));
+      const warm=[];
+      p.on('request',req=>{if(req.url().includes('/'+ids[1]+'/hd/')&&!req.url().endsWith('base.webp'))warm.push(req.url());});
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.waitForSelector('.pano-controls button:first-child:enabled');
+      await p.waitForFunction(id=>performance.getEntriesByType('resource').filter(e=>e.name.includes('/'+id+'/hd/')&&!e.name.endsWith('base.webp')).length>=4,ids[1]);
+      assert.equal(warm.length,4);
+      const canvas=await p.locator('.panorama-player canvas').elementHandle();
+      for(let i=0;i<14;i++){
+        await p.tap(i%2?'#viewer-previous':'#viewer-next');
+        await p.waitForFunction(n=>document.querySelector('#viewer-position').textContent===n+' / 3',i%2?1:2);
+        assert.ok(await canvas.evaluate(c=>c===document.querySelector('.panorama-player canvas')));
+      }
+      await p.waitForSelector('.pano-controls button:first-child:enabled');
+      assert.ok(await canvas.evaluate(c=>c===document.querySelector('.panorama-player canvas')));
+      assert.ok(!await p.isVisible('#viewer-error'));
+    }finally{await p.close();}
+  });
+  await t.test('鼠标折返拖动不切场景或隐藏控件，下一次正常点击仍然有效',async()=>{
+    const p=await page(1280,720);
+    try{
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().click();
+      await p.waitForSelector('.pano-controls button:first-child:enabled');
+      const drag=async(x,y)=>{
+        await p.mouse.move(x,y);await p.mouse.down();
+        await p.mouse.move(x+180,y,{steps:10});
+        await p.mouse.move(x+3,y,{steps:10});
+        await p.mouse.up();
+        await p.waitForTimeout(450);
+      };
+      const box=await p.locator('.panorama-player canvas').boundingBox();
+      await drag(box.x+box.width*.17,box.y+box.height*.32);
+      assert.ok(await p.isVisible('.pano-controls'));
+      await p.click('.pano-controls button:has-text("复位")');
+      const hotspot=p.locator('.pano-hotspot');
+      const b=await hotspot.boundingBox();
+      await drag(b.x+b.width/2,b.y+b.height/2);
+      assert.equal(await p.textContent('#viewer-position'),'1 / 3');
+      await hotspot.click();
+      await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='2 / 3');
+    }finally{await p.close();}
+  });
+  for(const [name,left,right] of [['相邻',-7,7],['屏幕边缘',-30,-4],['屏幕边缘进出',-32,-4]]){
+  await t.test('陀螺仪轻晃时全屏'+name+'热点保持原有上下顺序，键盘仍能选择',async()=>{
+    const p=await page(390,844,3);
+    try{
+      const c=await p.context().newCDPSession(p);
+      const tilt=(alpha,beta)=>c.send('DeviceOrientation.setDeviceOrientationOverride',{alpha,beta,gamma:0});
+      await tilt(90,90);
+      const {works}=await fetch(base+'/api/library?kind=panorama').then(r=>r.json());
+      await p.route('**/api/panorama/'+works[0].id,async route=>{
+        const response=await route.fetch(),json=await response.json();
+        json.hotspots=works.slice(1).map(({id},i)=>({id,title:i?'湖畔，环顾四周':'午后的草地',yaw:i?right:left,pitch:0}));
+        await route.fulfill({response,json});
+      });
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.tap('#pano-fullscreen');
+      await p.tap('[aria-label="全景选项"]');
+      await p.tap('.pano-tools button:has-text("陀螺仪")');
+      await p.waitForSelector('.pano-tools button[aria-pressed=true]');
+      await p.waitForSelector('.pano-hotspot:visible');
+      await p.evaluate(()=>{
+        const [a,b]=document.querySelectorAll('.pano-hotspot');
+        window.rows=[];
+        new MutationObserver(()=>{
+          const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();
+          rows.push([x.y,y.y-x.y,getComputedStyle(b).visibility,getComputedStyle(a).visibility,x.x]);
+        }).observe(b,{attributes:true,attributeFilter:['style']});
+      });
+      for(let i=0;i<105;i++){
+        await tilt(90+2*Math.sin(i*.16),90+2*Math.sin(i*.08));
+        await p.waitForTimeout(36);
+      }
+      const rows=await p.evaluate(()=>window.rows);
+      assert.ok(rows.length>20&&Math.max(...rows.map(r=>r[0]))-Math.min(...rows.map(r=>r[0]))>4);
+      if(left<-20)assert.ok(rows.some(r=>r[4]<=7));
+      assert.ok(rows.every(([,dy,v,u])=>dy*rows[0][1]>0&&Math.abs(dy)>=49&&v==='visible'&&u==='visible'));
+      await p.locator('.pano-hotspot').last().press('Enter');
+      await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='3 / 3');
+    }finally{await p.close();}
+  });
+  }
+  await t.test('小屏全屏横竖切换，工具栏和场景列表不遮挡热点或折叠选择器',async()=>{
+    const p=await page(390,844,3);
+    try{
+      const {works}=await fetch(base+'/api/library?kind=panorama').then(r=>r.json());
+      await p.route('**/api/panorama/'+works[0].id,async route=>{
+        const response=await route.fetch(),json=await response.json();
+        json.hotspots=works.slice(1).map(({id},i)=>({id,title:i?'湖畔，环顾四周':'午后的草地',yaw:i*14-7,pitch:0}));
+        await route.fulfill({response,json});
+      });
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.tap('#pano-fullscreen');
+      await p.tap('[aria-label="全景选项"]');
+      const clear=async(count)=>p.waitForFunction(n=>{
+        const items=[...document.querySelectorAll('.pano-hotspot,.pano-hotspot-picker')].filter(el=>!el.hidden&&getComputedStyle(el).visibility==='visible');
+        return (n?items.length===n:items.length>0)&&items.every(el=>{
+          const b=el.getBoundingClientRect();
+          return [.15,.5,.85].every(x=>[.2,.5,.8].every(y=>document.elementFromPoint(b.x+x*b.width,b.y+y*b.height)===el));
+        });
+      },count);
+      for(const [width,height] of [[844,390],[320,568],[568,320]]){
+        await p.setViewportSize({width,height});
+        await p.waitForFunction(w=>document.querySelector('#viewer-stage').clientWidth===w,width);
+        await clear(2);
+        await p.tap('.pano-tools button:has-text("场景")');
+        await p.waitForSelector('.pano-scenes:visible');await clear(0);
+        await p.tap('.pano-tools button:has-text("场景")');
+        await clear(2);
+      }
+      await p.locator('.panorama-player').press('ArrowUp');
+      await p.waitForTimeout(350);
+      await clear(2);
+      const b=await p.locator('.pano-hotspot').last().boundingBox();
+      await p.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);
+      await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='3 / 3');
+    }finally{await p.close();}
+  });
+  await t.test('手机相隔 14° 的标签均能点中，拥挤时可从列表选定目标',async()=>{
+    const p=await page(390,844,3);
+    try{
+      const {works}=await fetch(base+'/api/library?kind=panorama').then(r=>r.json());
+      let dense=false;
+      await p.route('**/api/panorama/'+works[0].id,async route=>{
+        const response=await route.fetch(),json=await response.json();
+        json.hotspots=Array.from({length:dense?8:2},(_,i)=>{
+          const {id,title}=works[1+i%2];
+          return {id,title:title+' 目的地 '+i,yaw:dense?i*5-17:-7+i*14,pitch:0};
+        });
+        await route.fulfill({response,json});
+      });
+      for(const index of [0,1,2]){
+        dense=index===2;
+        await p.goto(base+'/panoramas');
+        await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+        await p.locator('.pano-card').first().tap();
+        await p.waitForSelector('.pano-controls button:first-child:enabled');
+        if(dense){
+          await p.selectOption('.pano-hotspot-picker',works[2].id);
+        }else{
+          if(index)await p.tap('#pano-fullscreen');
+          await p.waitForFunction(()=>[...document.querySelectorAll('.pano-hotspot')].every(el=>{
+            const b=el.getBoundingClientRect();
+            return document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)===el;
+          }));
+          const buttons=p.locator('.pano-hotspot');
+          const [a,b]=await buttons.evaluateAll(els=>els.map(el=>el.getBoundingClientRect().toJSON()));
+          assert.ok(a.bottom<=b.top||b.bottom<=a.top);
+          const box=index?b:a;
+          await p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+        }
+        await p.waitForFunction(id=>document.querySelector('#viewer-page').href.endsWith('/'+id),works[index?2:1].id);
+        await p.waitForSelector('.pano-back');
+        if(index===1)await p.tap('#pano-fullscreen');
+      }
+    }finally{await p.close();}
+  });
+  await t.test('低性能手机快速转头后以每秒 9° 慢转，恢复高清后不再来回切换',async()=>{
+    const p=await page(390,844,3);
+    try{
+      const c=await p.context().newCDPSession(p);
+      await c.send('Emulation.setCPUThrottlingRate',{rate:4});
+      const tilt=alpha=>c.send('DeviceOrientation.setDeviceOrientationOverride',{alpha,beta:90,gamma:0});
+      await tilt(15);
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.waitForSelector('.pano-controls button:first-child:enabled');
+      await p.tap('#pano-fullscreen');
+      await p.tap('[aria-label="全景选项"]');
+      await p.tap('.pano-tools button:has-text("陀螺仪")');
+      await p.waitForSelector('.pano-tools button[aria-pressed=true]');
+      await p.waitForFunction(()=>document.querySelector('.pano-detail')?.textContent==='8K');
+      await p.evaluate(()=>{
+        const el=document.querySelector('.panorama-player');
+        window.tiers=[];
+        new MutationObserver(()=>window.tiers.push(el.dataset.level)).observe(el,{attributes:true,attributeFilter:['data-level']});
+      });
+      const start=Date.now();
+      while(Date.now()-start<7600){
+        const t=(Date.now()-start)/1000;
+        await tilt(15+95*Math.min(1.3,t)+9*Math.max(0,t-1.3));
+        await p.waitForTimeout(22);
+      }
+      assert.deepEqual(await p.evaluate(()=>window.tiers),['4096','8192']);
+      assert.ok(await p.isVisible('.pano-tools button[aria-pressed=true]'));
+    }finally{await p.close();}
+  });
+  await t.test('陀螺仪持续晃动时仍能从基础预览补齐 8K',async()=>{
+    const p=await page(390,844);
+    let release;
+    const gate=new Promise(resolve=>{release=resolve;});
+    try{
+      const c=await p.context().newCDPSession(p);
+      const tilt=alpha=>c.send('DeviceOrientation.setDeviceOrientationOverride',{alpha,beta:90,gamma:0});
+      await tilt(12);
+      await p.route('**/hd/*/*/*/*.webp',async r=>{await gate;await r.continue().catch(()=>{});});
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.tap('[aria-label="全景选项"]');
+      await p.selectOption('.pano-quality','ultra');
+      await p.tap('.pano-tools button:has-text("陀螺仪")');
+      await p.waitForSelector('.pano-tools button[aria-pressed=true]');
+      release();
+      for(let i=0;i<80;i++){
+        await tilt(12+2*Math.sin(i*.07));
+        await p.waitForTimeout(34);
+      }
+      assert.equal(await p.textContent('.pano-detail'),'8K');
+      assert.ok(await p.isVisible('.pano-tools button[aria-pressed=true]'));
+    }finally{release();await p.close();}
+  });
+  await t.test('浏览器缺少网络提示时，慢速首图降级后可空闲探测恢复，省流模式不探测',async()=>{
+    // At DPR 1 a 390 px viewport can legitimately remain at 4K on fast Wi-Fi.
+    const p=await page(390,844,3);
+    try{
+      await p.addInitScript(()=>Object.defineProperty(navigator,'connection',{
+        value:sessionStorage.saveData?Object.assign(new EventTarget(),{saveData:true}):undefined
+      }));
+      const src=path.join(import.meta.dirname,'../demo/jordan-pond-panorama.jpg');
+      const image=await sharp(src).resize(2048,1024).webp().toBuffer();
+      const tiles=await Promise.all([93,50].map(quality=>sharp(src).resize(516,516).webp({quality}).toBuffer()));
+      let requests=0;
+      await p.route('**/hd/*/base.webp',async r=>{
+        await new Promise(resolve=>setTimeout(resolve,1350));
+        await r.fulfill({contentType:'image/webp',body:image});
+      });
+      await p.route('**/hd/*/4/*/*.webp',async r=>{
+        const i=requests++%2;
+        // Reproduce the observed ~83 KB / ~27 KB alternation at 8 Mbps.
+        await new Promise(resolve=>setTimeout(resolve,i?125:180));
+        await r.fulfill({contentType:'image/webp',body:tiles[i]});
+      });
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.waitForFunction(()=>document.querySelector('.pano-detail')?.textContent==='4K · 省流');
+      await p.waitForFunction(()=>document.querySelector('.pano-detail')?.textContent==='8K',null,{timeout:10000});
+      assert.ok(requests>=3);
+      requests=0;
+      await p.evaluate(()=>sessionStorage.saveData='true');
+      await p.reload();
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.waitForFunction(()=>document.querySelector('.pano-detail')?.textContent==='4K · 省流');
+      await p.waitForTimeout(4500);
+      assert.equal(requests,0);
+      assert.equal(await p.evaluate(()=>performance.getEntriesByType('resource').some(r=>/\/hd\/[^/]+\/4\//.test(r.name))),false);
+    }finally{await p.close();}
+  });
+  await t.test('持续 503 后反复转头不重置退避或重弹提示，仍可手动恢复',async()=>{
+    const p=await page(390,844,3);
+    try{
+      let failed,broken=true;
+      const attempts=[];
+      await p.route('**/hd/*/4/*/*.webp',r=>{
+        failed??=r.request().url();
+        if(r.request().url()===failed){
+          attempts.push(Date.now());
+          if(broken)return r.fulfill({status:503});
+        }
+        return r.continue();
+      });
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.tap('.pano-status button:has-text("关闭")');
+      await p.evaluate(()=>{
+        window.notices=0;
+        const el=document.querySelector('.pano-status');
+        new MutationObserver(()=>{if(!el.hidden)window.notices++;}).observe(el,{attributes:true,attributeFilter:['hidden']});
+      });
+      const canvas=p.locator('.panorama-player');
+      for(let i=0;i<8;i++){
+        await canvas.press(i%2?'ArrowRight':'ArrowLeft');
+        await p.waitForTimeout(440);
+      }
+      assert.equal(await p.evaluate(()=>window.notices),0);
+      assert.ok(attempts.length>=4&&attempts.length<=6);
+      assert.ok(attempts[2]-attempts[1]>=1450);
+      broken=false;
+      await p.tap('[aria-label="全景选项"]');
+      await p.tap('.pano-tools button:has-text("重试高清")');
+      await p.waitForFunction(()=>document.querySelector('.pano-detail')?.textContent==='8K');
+      assert.ok(!await p.isVisible('.pano-tools button:has-text("重试高清")'));
+    }finally{await p.close();}
+  });
+  await t.test('弱网单片连续 503 后关闭提示，原地补片并在无网络通知时恢复 8K',async()=>{
+    const p=await page(390,844,3);
+    try{
+      await p.addInitScript(()=>Object.defineProperty(navigator,'connection',{value:undefined}));
+      const src=path.join(import.meta.dirname,'../demo/jordan-pond-panorama.jpg');
+      const image=await sharp(src).resize(2048,1024).webp().toBuffer();
+      const tile=await sharp(src).resize(516,516).webp({quality:93}).toBuffer();
+      await p.route('**/hd/*/base.webp',async r=>{
+        await new Promise(resolve=>setTimeout(resolve,1350));
+        await r.fulfill({contentType:'image/webp',body:image});
+      });
+      let failed,attempts=0;
+      await p.route('**/hd/*/3/*/*.webp',r=>{
+        failed??=r.request().url();
+        if(r.request().url()===failed&&++attempts<=2)return r.fulfill({status:503});
+        return r.continue();
+      });
+      await p.route('**/hd/*/4/*/*.webp',r=>r.fulfill({contentType:'image/webp',body:tile}));
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.tap('.pano-status button:has-text("关闭")');
+      await p.tap('[aria-label="全景选项"]');
+      await p.waitForSelector('.pano-tools button:has-text("重试高清")');
+      await p.waitForFunction(()=>document.querySelector('.pano-detail')?.textContent==='4K · 省流');
+      assert.equal(attempts,3);
+      assert.ok(!await p.isVisible('.pano-tools button:has-text("重试高清")'));
+      await p.waitForFunction(()=>document.querySelector('.pano-detail')?.textContent==='8K',null,{timeout:11000});
+      assert.ok(!await p.isVisible('.pano-status'));
+    }finally{await p.close();}
+  });
+  await t.test('兼容模式细节切片失败后无须转动或重开，自动重绘并清除提示',async()=>{
+    const p=await page(1280,720);
+    try{
+      let failed,attempts=0;
+      await p.route('**/panorama/*/2/*/*/*.webp',r=>{
+        failed??=r.request().url();
+        if(r.request().url()===failed&&++attempts<=2)return r.fulfill({status:503});
+        return r.continue();
+      });
+      await p.goto(base+'/panoramas?viewer=classic');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().click();
+      await p.waitForSelector('.pano-status.detail-warning');
+      await p.waitForSelector('.pano-status',{state:'hidden'});
+      assert.equal(attempts,3);
+      assert.ok(await p.isVisible('[data-engine=pannellum] canvas'));
+    }finally{await p.close();}
+  });
+  await t.test('手机高清请求失败可重试，保护版本撤回后不再显示旧纹理',async()=>{
+    const p=await page(390,844);
+    try{
+      let broken=true;
+      await p.route('**/hd/*/*/*/*.webp',r=>broken?r.fulfill({status:503}):r.continue());
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.waitForSelector('[data-engine="sphere"]');
+      await p.click('[aria-label="全景选项"]');
+      await p.selectOption('.pano-quality','ultra');
+      await p.waitForSelector('.pano-status.detail-warning');
+      const surface=await p.locator('.panorama-player canvas').elementHandle();
+      broken=false;
+      await p.click('.pano-status button:has-text("重试")');
+      assert.ok(await surface.evaluate(c=>c===document.querySelector('.panorama-player canvas')));
+      await p.waitForFunction(()=>+document.querySelector('.panorama-player')?.dataset.tiles>0);
+      const next=await p.evaluate(async()=>(await fetch('/api/library?kind=panorama').then(r=>r.json())).works[1].id);
+      await p.route('**/panorama/'+next+'/hd/*/*/*/*.webp',r=>r.fulfill({status:404}));
+      await p.keyboard.press('Tab');
+      await p.click('#viewer-next');
+      await p.waitForFunction(()=>document.querySelector('#viewer-position').textContent==='2 / 3');
+      await p.waitForSelector('.pano-status:has-text("作品已变更")');
+      assert.equal(await p.locator('.panorama-player canvas').count(),0);
+      assert.ok(!await p.isVisible('.pano-poster'));
     }finally{await p.close();}
   });
   await t.test('鼠标拖动放大照片不误触适应，松开后仍能单击退出',async()=>{
@@ -599,7 +1090,7 @@ test('前后台浏览器回归（临时库）',async t=>{
     assert.match(await p.innerText('#hero-dirty'),/未保存/);
     await p.close();
   });
-  await t.test('手机后台预览并保存全景视角，生成六面，按条件选择并逐张编辑',async()=>{
+  await t.test('手机后台预览并保存全景视角，生成高清切片，按条件选择并逐张编辑',async()=>{
     const p=await page(320,760);
     await p.goto(base+'/admin');
     await p.fill('#login-password',password);
@@ -613,6 +1104,19 @@ test('前后台浏览器回归（临时库）',async t=>{
     await p.fill('[name=yaw]','45');
     await p.click('#angle-preview');
     await p.waitForSelector('#angle-apply');
+    await p.waitForSelector('#angle-canvas[data-engine=sphere]');
+    await p.click('#add-hotspot');
+    await p.click('#extra-hotspots .secondary');
+    assert.equal(await p.locator('#extra-hotspots input').first().inputValue(),'45');
+    await p.waitForSelector('#angle-canvas .pano-hotspot:visible');
+    await p.click('#add-hotspot');
+    assert.equal(await p.locator('#extra-hotspots select').count(),1);
+    assert.match(await p.innerText('#hotspot-feedback'),/未添加/);
+    await p.fill('#extra-hotspots input:first-of-type >> nth=0','0');
+    assert.match(await p.innerText('#hotspot-feedback'),/重叠/);
+    await p.click('#save-work');
+    assert.ok(await p.isVisible('#edit-dialog'));
+    await p.locator('#extra-hotspots input').first().fill('45');
     for(const [width,height] of [[568,320],[320,568],[844,390]]){
       await p.setViewportSize({width,height});
       await p.waitForFunction(()=>{
@@ -629,7 +1133,7 @@ test('前后台浏览器回归（临时库）',async t=>{
     await p.click('#angle-apply');
     assert.equal(await p.inputValue('[name=yaw]'),'45');
     await p.click('#rebuild-tiles');
-    await p.waitForFunction(()=>document.querySelector('#tile-state').textContent.includes('6 / 6'));
+    await p.waitForFunction(()=>document.querySelector('#tile-state').textContent.includes('160 / 160'),null,{timeout:30000});
     await p.click('#save-work');
     await p.waitForSelector('#edit-dialog',{state:'hidden'});
     await p.click('#select-filtered');
@@ -642,6 +1146,9 @@ test('前后台浏览器回归（临时库）',async t=>{
     const data=await p.evaluate(()=>fetch('/api/library?kind=panorama').then(r=>r.json()));
     assert.equal(data.works[0].location,'雪山与湖泊');
     assert.equal(data.works[0].yaw,45);
+    const cfg=await p.evaluate(async id=>(await fetch('/api/panorama/'+id)).json(),data.works[0].id);
+    assert.ok(cfg.hotspots.some(point=>point.yaw===45));
+    assert.equal('extraHotspots' in data.works[0],false);
     assert.equal(data.works[1].location,'青海');
     await p.close();
   });

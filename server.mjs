@@ -1,3 +1,6 @@
+import { build } from 'esbuild';
+import { panoramaPyramids, revision, tileName, pyramidLevels } from './lib/panorama-pyramid.mjs';
+import { checkPoints,pointsOf } from './public/panorama-hotspots.js';
 import { gzipSync } from 'node:zlib';
 import { categoryFields } from './public/categories.js';
 import { panoramaRenderer } from './lib/panorama-renderer.mjs';
@@ -46,12 +49,14 @@ function writeJSON(file, value) {
   renameSync(file + '.tmp', file);
 }
 let db = repository.load();
+const hd=panoramaPyramids(path.join(dataDir,'panorama-pyramids'),storage);
+const syncHD=()=>hd.sync(db.works,protectionSettings(db.settings));
 const warm=warmPanoramas(tileImage,id=>({work:db.works.find(w=>w.id===id),settings:protectionSettings(db.settings)}));
 function precompute(work) {
-  if(work.kind==='panorama')warm(work,protectionSettings(db.settings),'fill');
+  if(work.kind==='panorama')hd.schedule(work,protectionSettings(db.settings));
 }
 let auth = existsSync(authPath) ? JSON.parse(readFileSync(authPath, 'utf8')) : null;
-const save = next => { repository.save(next); db = next; backups.noteWrite(); };
+const save = next => { repository.save(next); db = next; backups.noteWrite(); syncHD(); };
 function setPassword(password) {
   const salt = randomBytes(32).toString('hex');
   auth = { salt, hash: scryptSync(password, salt, 64).toString('hex') };
@@ -145,6 +150,13 @@ app.get('/api/work/:id', (req, res) => {
     // protection changes. Only include neighbours in this published scope.
     info.panorama=viewerConfig(work);
     info.revision=panoramaRevision(work);
+    info.scenes=[previous,next].flatMap(id=>{
+      const item=db.works.find(w=>w.id===id&&w.kind==='panorama'&&published(w));
+      if(!item)return [];
+      const {levels,size,ready}=hd.describe(item,protectionSettings(db.settings));
+      return [{id,title:item.title,preview:publicWork(item).preview,tiled:!!panoramaConfig(item).multiRes,
+        revision:revision(item,protectionSettings(db.settings)),yaw:item.yaw,pitch:item.pitch,size,levels:ready?levels:[]}];
+    });
     info.preload=[next,previous].filter(Boolean).flatMap(id=>{
       const item=db.works.find(w=>w.id===id && published(w) && w.kind==='panorama');
       return item && panoramaConfig(item).multiRes?[{id,revision:panoramaRevision(item)}]:[];
@@ -173,7 +185,7 @@ app.put('/api/hero', admin, (req, res) => {
   } catch (error) { res.status(400).json({error:error.message}); }
 });
 app.get('/api/admin/storage', admin, async (req, res, next) => {
-  try { res.json({...await storageInfo(dataDir, db), ...storage.describe()}); } catch (error) { next(error); }
+  try { res.json({...await storageInfo(dataDir, db),panoramaPyramidBytes:hd.bytes(), ...storage.describe()}); } catch (error) { next(error); }
 });
 app.post('/api/admin/storage/check', admin, async (req,res) => {
   try {res.json(await storage.check());}catch {res.status(503).json({error:'存储连接检查失败，请核对服务器上的 OSS 配置和读写权限'});}
@@ -289,7 +301,7 @@ app.post('/api/login', (req, res) => {
 app.post('/api/logout', admin, (req, res) => { sessions.delete(token(req)); res.clearCookie('portfolio_session', { path: '/' }); res.json({ ok: true }); });
 function text(value, max = 200) { return typeof value === 'string' ? value.trim().slice(0, max) : ''; }
 function pageSeries(work) { return publicSeries(db).some(s=>s.id===work.seriesId) ? work.seriesId : ''; }
-function workFields(body,kind=body.kind) {
+function workFields(body,kind=body.kind,sourceId) {
   const title = text(body.title, 80), category = text(body.category, 40);
   if (!title || !category) throw new Error('请填写作品标题和分类');
   const seriesId = text(body.seriesId, 80);
@@ -297,7 +309,30 @@ function workFields(body,kind=body.kind) {
   const licensing={};
   for(const key of ['vcgLicenseUrl','tuchongLicenseUrl']) { licensing[key]=text(body[key],500); if(licensing[key]&&!validSocialURL(licensing[key]))throw Error('授权链接请填写 HTTPS 地址'); }
   const panoramaMode=body.panoramaMode || 'auto';if(!['auto','single','tiles'].includes(panoramaMode))throw Error('全景显示方式无效');
-  return { ...licensing, ...(kind==='panorama'?viewAngles(body):{}), panoramaMode, title, category, seriesId, description: text(body.description, 1500), location: text(body.location, 100), year: text(body.year, 20) };
+  const link={};
+  if(kind==='panorama'){
+    link.hotspotTarget=text(body.hotspotTarget,80);
+    const validateTarget=id=>{
+      if(!id||id===sourceId||!db.works.some(w=>w.id===id&&w.kind==='panorama'))throw Error('请选择另一幅有效的全景作品');
+    };
+    if(link.hotspotTarget)validateTarget(link.hotspotTarget);
+    const extra=body.extraHotspots??[];
+    if(!Array.isArray(extra)||extra.length>11)throw Error('最多可添加 12 个漫游热点');
+    link.extraHotspots=extra.map(item=>{
+      const id=text(item?.id,80);
+      validateTarget(id);
+      const {yaw,pitch}=viewAngles({yaw:item.yaw,pitch:item.pitch});
+      return {id,yaw,pitch};
+    });
+    const point=viewAngles({yaw:body.hotspotYaw??0,pitch:body.hotspotPitch??0});
+    link.hotspotYaw=point.yaw;link.hotspotPitch=point.pitch;
+    const points=pointsOf(link),{error}=checkPoints(points);
+    if(error){
+      const old=db.works.find(w=>w.id===sourceId);
+      if(!old||JSON.stringify(pointsOf(old))!==JSON.stringify(points))throw Error(error);
+    }
+  }
+  return { ...licensing, ...link, ...(kind==='panorama'?viewAngles(body):{}), panoramaMode, title, category, seriesId, description: text(body.description, 1500), location: text(body.location, 100), year: text(body.year, 20) };
 }
 function workStatus(value, fallback = 'draft') {
   if (value === undefined) return fallback;
@@ -374,12 +409,9 @@ app.post('/api/works', admin, upload.single('photo'), async (req, res, next) => 
     const rotated = [5, 6, 7, 8].includes(meta.orientation);
     const ratio = rotated ? meta.height / meta.width : meta.width / meta.height;
     if (kind === 'panorama' && Math.abs(ratio - 2) > 0.03) return res.status(400).json({ error: '360° 全景需要宽高比为 2:1 的完整球形全景图，请先在相机软件中拼接导出' });
-    const id = randomUUID(); image = `${id}.webp`; preview = `${id}-preview.webp`;
-    const pipeline = sharp(req.file.buffer, { limitInputPixels: 160000000 }).rotate();
-    const {data:sourceBuffer,info:stored} = await pipeline.clone().resize({ width: kind === 'panorama' ? 8192 : 2800, height: kind === 'panorama' ? undefined : 2800, fit: 'inside', withoutEnlargement: true }).webp({ quality: 90, effort: 4 }).toBuffer({resolveWithObject:true});
-    await storage.put('uploads/'+image,sourceBuffer);
-    await storage.put('uploads/'+preview,await pipeline.clone().resize({ width: 600, height: 600, fit: 'inside', withoutEnlargement: true }).webp({ quality: 85, effort: 4 }).toBuffer());
-    const work = { id, ...fields, sourceHash, kind, status, width: stored.width, height: stored.height, ...(uploadId ? { uploadId } : {}), image: `/uploads/${image}`, preview: `/uploads/${preview}`, demo: false, createdAt: new Date().toISOString() };
+    const prepared=await prepareWorkImages(req.file.buffer,kind,storage,sourceHash);
+    image=path.basename(prepared.image); preview=path.basename(prepared.preview);
+    const work = { id:randomUUID(), ...fields, ...prepared, kind, status, ...(uploadId ? { uploadId } : {}), demo: false, createdAt: new Date().toISOString() };
     save({ ...db, works: [work, ...db.works] }); precompute(work); res.status(201).json(editable(work));
   } catch (error) {
     for (const file of [image, preview].filter(Boolean)) await storage.remove('uploads/'+file).catch(()=>{});
@@ -427,7 +459,7 @@ app.put('/api/works/:id', admin, (req, res) => {
   const work = db.works.find(x => x.id === req.params.id);
   if (!work) return res.status(404).json({ error: '作品不存在' });
   if(!checkEdit(res,work,req.body?.editVersion))return;
-  try { const updated = { ...work, ...workFields({ ...work, ...req.body }, work.kind), status: workStatus(req.body.status, work.status || 'published') }; save({ ...db, works: db.works.map(w => w.id === work.id ? updated : w) }); precompute(updated); res.json(editable(updated)); }
+  try { const updated = { ...work, ...workFields({ ...work, ...req.body }, work.kind,work.id), status: workStatus(req.body.status, work.status || 'published') }; save({ ...db, works: db.works.map(w => w.id === work.id ? updated : w) }); precompute(updated); res.json(editable(updated)); }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post('/api/works/:id/first', admin, (req, res) => {
@@ -538,9 +570,14 @@ async function deliverImage(res,buffer,format,allowed=()=>true) {
   if(url)return res.redirect(302,url);
   res.type(type).send(buffer);
 }
-function tileStatus(req,res){
+async function tileStatus(req,res){
   const work=db.works.find(w=>w.id===req.params.id&&w.kind==='panorama');
   if(!work)return res.sendStatus(404);
+  if(req.query.engine==='sphere'){
+    const settings=protectionSettings(db.settings);
+    hd.schedule(work,settings,req.method==='POST');
+    return res.json(await hd.progress(work,settings));
+  }
   const {state,count}=warm(work,protectionSettings(db.settings),req.method==='POST'?'refresh':req.query.poll?'poll':'check');
   res.json({state,count});
 }
@@ -551,11 +588,37 @@ function panoramaRevision(work){
 }
 function viewerConfig(work){
   const config=panoramaConfig(work);
+  config.sphere=hd.describe(work,protectionSettings(db.settings));
+  const points=[{id:work.hotspotTarget,yaw:work.hotspotYaw,pitch:work.hotspotPitch},...(work.extraHotspots||[])];
+  config.hotspots=points.flatMap(point=>{
+    const target=db.works.find(w=>w.id===point.id && w.id!==work.id && w.kind==='panorama' && published(w));
+    return target?[{id:target.id,title:target.title,yaw:point.yaw??0,pitch:point.pitch??0}]:[];
+  });
+  if(config.hotspots.length)config.hotspot=config.hotspots[0];
   if(config.multiRes)config.baseRevision=panoramaRevision(work);
   return config;
 }
-// One round trip for the six protected 512px faces. WebP's RIFF lengths delimit
-// the frames. Never include originals, unpublished works or stale watermarks.
+// Admin preview uses the same protected derivatives. Never grant draft access
+// to the public route, even for a browser with an admin cookie.
+const hdRoutes=['/panorama/:id/hd/:rev/base.webp','/panorama/:id/hd/:rev/:l/:x/:y.webp'];
+app.get(hdRoutes,serveHD(false));
+app.get(hdRoutes.map(route=>'/api/admin'+route),admin,serveHD(true));
+function serveHD(preview){return async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  const {id,rev,l,x,y}=req.params;
+  const resolve=()=>db.works.find(w=>w.id===id && w.kind==='panorama' && (preview||published(w)) &&
+    revision(w,protectionSettings(db.settings))===rev);
+  const w=resolve();
+  if(!w || (l!==undefined && ![l,x,y].every(v=>/^\d{1,3}$/.test(v))))return res.sendStatus(404);
+  const settings=protectionSettings(db.settings);
+  try{
+    if(l!==undefined && !tileName(pyramidLevels(w),+l,+x,+y))return res.sendStatus(404);
+    const buffer=l===undefined?await hd.base(w,settings):await hd.tile(w,settings,+l,+x,+y);
+    if(!resolve())return res.sendStatus(404);
+    if(!buffer)return res.sendStatus(503);
+    res.type('webp').send(buffer);
+  }catch{res.sendStatus(503);}
+};}
 app.get('/panorama/:id/base',async(req,res)=>{
   res.set('Cache-Control','private, no-store');
   const lookup=()=>db.works.find(w=>w.id===req.params.id&&w.kind==='panorama'&&published(w));
@@ -684,6 +747,19 @@ app.use('/uploads', async (req, res) => {
   if (![...db.works,...(db.trash || [])].some(work => (work.image === url || work.preview === url) && isAdmin(req))) return res.sendStatus(404);
   try {res.type(path.extname(url)).send(await storage.read(url.slice(1)));}catch {res.sendStatus(503);}
 });
+// Bundle the pinned ESM modules locally. Only the panorama viewer downloads the result.
+const sphereBuild=await build({entryPoints:[path.join(root,'lib/sphere-client.js')],bundle:true,
+  format:'esm',minify:true,write:false,target:'es2022',legalComments:'inline'});
+const notices=['@photo-sphere-viewer/core','@photo-sphere-viewer/gyroscope-plugin','three']
+  .map(name=>readFileSync(path.join(root,'node_modules',name,'LICENSE'),'utf8')).join('\n');
+const sphereBundle=Buffer.concat([Buffer.from('/*!\n'+notices+'\n*/\n'),sphereBuild.outputFiles[0].contents]);
+const sphereGzip=gzipSync(sphereBundle);
+app.get('/vendor/sphere.js',(req,res)=>{
+  res.vary('Accept-Encoding').type('js');
+  if(req.acceptsEncodings('gzip'))return res.set('Content-Encoding','gzip').send(sphereGzip);
+  res.send(sphereBundle);
+});
+app.get('/vendor/sphere.css',(req,res)=>res.sendFile(path.join(root,'node_modules/@photo-sphere-viewer/core/index.css')));
 const rendererScript=panoramaRenderer();
 const compressedRenderer=gzipSync(rendererScript);
 app.get('/vendor/pannellum/portfolio.js',(req,res)=>{
@@ -736,6 +812,7 @@ const httpServer = app.listen(port, host, () => console.log(`摄影作品集已�
 // Allow large uploads over slower connections (Node defaults to five minutes).
 httpServer.requestTimeout = 20 * 60 * 1000;
 backups.listen();
+syncHD();
 async function cleanExpiredTrash(){
   if(exporting||maintenance||activeWrites)return;
   maintenance=true;

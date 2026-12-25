@@ -309,6 +309,8 @@
 .viewer-actions { flex:none }
 #viewer-info,#viewer-retry,.image-retry { background:transparent; color:inherit; border:0; padding:6px; font:inherit; min-height:44px; text-decoration:underline; text-underline-offset:5px }
 #viewer-error { background:#26372e; color:white; text-align:center; font-size:14px; z-index:4 }
+.viewer-stage #viewer-error { position:absolute; top:max(12px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%); z-index:12; border-radius:16px; padding:4px 12px; width:max-content; max-width:95% }
+.viewer-stage #viewer-retry { min-height:44px; padding:0 10px; color:inherit; text-decoration:underline }
 .viewer-navigation button, .viewer-actions button, .viewer-navigation a, #close-share { min-width:44px; min-height:44px }
 .viewer-navigation a { display:inline-flex; align-items:center }
 .viewer-navigation { padding-block:4px; gap:14px; font-variant-numeric:tabular-nums }
@@ -418,3 +420,36 @@
 .collection-page .filters.more-right { --end:transparent }
 .collection-page .filters:has(:focus-visible) { mask-image:none }
 .browse-tools .browse-filters[open] { min-height:108px }
+
+
+/* Panorama tools stay within the fullscreen element, including iOS fallback. */
+.viewer-stage .panorama-player { touch-action:none; overflow:hidden }
+.panorama-player .psv-loader-container,.panorama-player .psv-navbar { display:none }
+.viewer-stage :is(.pano-detail,.pano-back) {
+  position:absolute; z-index:10; top:max(12px,env(safe-area-inset-top));
+  color:#f7f8f5; background:#101915df; padding:7px 11px; font-size:12px; border-radius:5px
+}
+.viewer-stage .pano-detail { right:14px; pointer-events:none }
+.viewer-stage .pano-back { left:14px; min-height:44px; border:1px solid #ffffff41 }
+.viewer-stage:has(.pano-back:not([hidden])) .pano-hint,.viewer-stage:has(.pano-detail:not([hidden])) .pano-hint { display:none }
+.viewer-stage:has(.pano-status:not([hidden])) :is(.pano-back,.pano-detail) { visibility:hidden }
+.viewer-stage .pano-controls,.viewer-stage .pano-tools,.viewer-stage .pano-scenes {
+  position:absolute; display:flex; gap:4px; align-items:center; flex-wrap:wrap; justify-content:flex-end;
+  right:clamp(8px,2vw,20px); max-width:calc(100% - 16px); z-index:10
+}
+.viewer-stage .pano-tools { bottom:calc(max(14px,env(safe-area-inset-bottom)) + var(--controls-offset,50px)) }
+.viewer-stage .pano-scenes { --strip-bottom:calc(max(14px,env(safe-area-inset-bottom)) + var(--tools-offset,101px)); bottom:var(--strip-bottom); max-height:min(40%,calc(100% - var(--strip-bottom) - 70px)); overflow:auto }
+.viewer-stage :is(.pano-tools,.pano-scenes,.pano-controls) :is(button,select),.viewer-stage .pano-hotspot {
+  background:#101915e8; color:#f7f8f5; border:1px solid #ffffff41; min-height:44px;
+  min-width:44px; font:inherit; font-size:13px; padding:6px 10px; border-radius:5px; cursor:pointer
+}
+.viewer-stage :is(.pano-tools,.pano-controls) [aria-pressed=true],.viewer-stage .pano-controls [aria-expanded=true] { color:#d1e9af; border-color:#c7dcab }
+.viewer-stage .pano-hotspot { position:absolute; top:0; left:0; z-index:4; border-radius:24px; max-width:50%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.viewer-stage .pano-hotspot-picker { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); z-index:4; max-width:85%; min-height:44px; border-radius:24px; font:inherit; font-size:13px; padding:6px 12px; background:#101915e8; color:#f7f8f5; border:1px solid #ffffff41 }
+.viewer-stage .pano-scenes button { display:grid; gap:5px; width:112px; padding:6px; text-align:left; overflow:hidden }
+.viewer-stage .pano-scenes img { width:98px; height:47px; object-fit:cover }
+.viewer-stage .pano-scenes span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.viewer-stage [hidden] { display:none!important }
+@media(max-width:480px){
+  .viewer-stage :is(.pano-controls,.pano-tools) :is(button,select) { padding-inline:6px; font-size:12px }
+}

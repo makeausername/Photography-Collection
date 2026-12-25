@@ -29,7 +29,7 @@ try {
             try { $null = $stream.CopyTo([IO.Stream]::Null) } finally { $stream.Dispose() }
         }
         $required = @('server.mjs','package.json','package-lock.json','Dockerfile','deploy.sh','deploy/compose.yaml',
-                      'deploy/Caddyfile','scripts/deploy-state.mjs','scripts/restore-backup.mjs','public/admin.html')
+                      'deploy/Caddyfile','scripts/deploy-state.mjs','scripts/restore-backup.mjs','public/admin.html','lib/sphere-client.js','public/panorama-levels.js','public/panorama-hotspots.js')
         $required += @(git ls-files -- 'public/admin*' 'lib/*.mjs')
         foreach ($asset in $required) {
             if (-not $archive.GetEntry($asset).Length) { throw "Missing deployment file: $asset" }
