@@ -126,6 +126,7 @@ test('前后台浏览器回归（临时库）',async t=>{
         await p.setViewportSize({width,height});
         await p.waitForFunction(w=>document.querySelector('#viewer-stage').clientWidth===w,width);
         await targets('.viewer-actions button:visible,.viewer-navigation button:visible,#viewer-page');
+        if(width>height)assert.ok(await p.evaluate(()=>document.querySelector('#viewer-page').getBoundingClientRect().right+8<=document.querySelector('#viewer-position').getBoundingClientRect().left));
         if(height>width) await targets('.viewer-rights summary,#viewer-previous,#viewer-next,#viewer-page');
         await p.tap('#share-work');
         await p.waitForSelector('#share-content:visible');
@@ -560,7 +561,10 @@ test('前后台浏览器回归（临时库）',async t=>{
       await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
       await p.locator('.pano-card').first().tap();
       await p.tap('#pano-fullscreen');
+      await p.waitForSelector('#pano-fullscreen[aria-pressed=true]');
       await p.tap('[aria-label="全景选项"]');
+      await p.waitForSelector('[aria-label="全景选项"][aria-expanded=true]');
+      await tilt(90.1,90);
       await p.tap('.pano-tools button:has-text("陀螺仪")');
       await p.waitForSelector('.pano-tools button[aria-pressed=true]');
       await p.waitForSelector('.pano-hotspot:visible');
@@ -691,6 +695,64 @@ test('前后台浏览器回归（临时库）',async t=>{
       }
       assert.deepEqual(await p.evaluate(()=>window.tiers),['4096','8192']);
       assert.ok(await p.isVisible('.pano-tools button[aria-pressed=true]'));
+    }finally{await p.close();}
+  });
+  await t.test('传感器迟到时给出提示，不自动开启，来数据后仍能重试',async()=>{
+    const p=await page(390,844,2);
+    try{
+      await p.addInitScript(()=>{
+        Object.defineProperty(DeviceOrientationEvent,'requestPermission',{value:undefined,configurable:true});
+        const add=window.addEventListener;
+        const pending=new Set();
+        window.addEventListener=function(type,fn,...args){
+          if(type==='deviceorientation' && window.hold){pending.add(fn);return;}
+          return add.call(this,type,fn,...args);
+        };
+        window.hold=true;
+        window.sendSample=()=>{
+          window.hold=false;
+          for(const fn of pending)fn.call(window,new DeviceOrientationEvent('deviceorientation',{alpha:90,beta:90,gamma:0}));
+          pending.clear();
+        };
+      });
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.tap('[aria-label="全景选项"]');
+      const gyro=p.locator('.pano-tools button:has-text("陀螺仪")');
+      await gyro.tap();
+      await p.waitForSelector('.pano-sensor-message:has-text("未收到方向数据")');
+      await p.evaluate(()=>window.sendSample());
+      assert.equal(await gyro.getAttribute('aria-pressed'),'false');
+      await gyro.tap();
+      await p.waitForSelector('.pano-tools button:has-text("陀螺仪")[aria-pressed=true]');
+      assert.equal(await p.getAttribute('.panorama-player','role'),'group');
+    }finally{await p.close();}
+  });
+  await t.test('浏览器拒绝授权和授权后没有方向数据时都能继续手动浏览',async()=>{
+    const p=await page(390,844,2);
+    try{
+      await p.addInitScript(()=>{
+        Object.defineProperty(DeviceOrientationEvent,'requestPermission',{value:async()=>window.permission});
+        window.permission='denied';
+        const add=window.addEventListener;
+        window.addEventListener=function(type,...args){
+          if(type!=='deviceorientation')return add.call(this,type,...args);
+        };
+      });
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.tap('[aria-label="全景选项"]');
+      const gyro=p.locator('.pano-tools button:has-text("陀螺仪")');
+      await gyro.tap();
+      await p.waitForSelector('.pano-sensor-message:has-text("请允许")');
+      await p.evaluate(()=>window.permission='granted');
+      await gyro.tap();
+      await p.waitForSelector('.pano-sensor-message:has-text("未收到方向数据")');
+      assert.equal(await gyro.getAttribute('aria-pressed'),'false');
+      await p.tap('[aria-label="全景选项"]');
+      await p.waitForSelector('.panorama-player canvas');
     }finally{await p.close();}
   });
   await t.test('陀螺仪持续晃动时仍能从基础预览补齐 8K',async()=>{
@@ -1062,6 +1124,33 @@ test('前后台浏览器回归（临时库）',async t=>{
     await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
     assert.equal(await p.locator('.pano-card').count(),3);
     await p.close();
+  });
+  await t.test('系列中只命中全景时首屏和交互结果一致，返回详情不重载',async()=>{
+    const p=await page(390,844);
+    try{
+      const path=base+'/series/travel?q='+encodeURIComponent('影像 8');
+      const html=await fetch(path).then(r=>r.text());
+      assert.match(html,/1 幅全景/);
+      assert.doesNotMatch(html,/没找到相关|筛选与排序/);
+      await p.goto(path);
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.waitForSelector('#gallery[hidden]',{state:'attached'});
+      assert.equal(await p.innerText('#photo-count'),'1 幅全景');
+      assert.equal(await p.locator('.empty-state:visible').count(),0);
+      await p.fill('#search-query','不存在');
+      await p.press('#search-query','Enter');
+      await p.waitForSelector('#gallery .empty-state:has-text("没找到相关作品")');
+      assert.equal(await p.locator('.empty-state:visible').count(),1);
+      await p.click('#clear-search');
+      await p.waitForSelector('.photo-open');
+      await p.goto(await p.locator('.photo-card').first().evaluate(a=>a.href));
+      await p.waitForFunction(()=>document.querySelector('#detail-view').onclick);
+      await p.click('#detail-view');
+      const doc=await p.locator('body').elementHandle();
+      await p.click('#viewer-page:has-text("返回详情")');
+      await p.waitForSelector('#viewer-dialog',{state:'hidden'});
+      assert.ok(await doc.evaluate(el=>el.isConnected));
+    }finally{await p.close();}
   });
   await t.test('系列中照片和全景独立重试，不重置另一栏',async()=>{
     const p=await page(390,844);

@@ -1,5 +1,5 @@
 import { bindPhotoSwipe } from './photo-gestures.js';
-import { imageSources } from './image-sources.js';
+import { imageSources, phoneCover, phoneMedia } from './image-sources.js';
 
 export function mountHero(slides, settings, openWork) {
   const root = document.querySelector('.intro');
@@ -17,10 +17,16 @@ export function mountHero(slides, settings, openWork) {
   }
   function load(number) {
     if (images.has(number)) return images.get(number);
-    const slide = slides[number], img = number === 0 && stage.firstElementChild ? stage.firstElementChild : new Image();
+    const slide = slides[number], img = number === 0 && stage.querySelector('img') || new Image();
     crop(img, slide); img.alt = ''; img.dataset.artwork = ''; img.draggable = settings.imageGuard !== 'on';
     img.decoding = 'async'; img.loading = 'eager';
     if (!img.getAttribute('src')) {
+      if(phoneCover(slide.work)){
+        const picture=document.createElement('picture'), source=document.createElement('source');
+        source.media=phoneMedia;
+        source.srcset=slide.work.image+'?cover=phone';
+        picture.append(source,img);
+      }
       img.sizes = '100vw'; img.srcset = imageSources(slide.work.image, slide.work, settings.displayMax);
       img.fetchPriority = number === 0 ? 'high' : 'low'; img.src = slide.work.image;
     }
@@ -60,10 +66,10 @@ export function mountHero(slides, settings, openWork) {
       const img = await load(number);
       if (request !== ticket) return;
       const previous = stage.querySelector('.is-active');
-      if (!img.isConnected) { img.classList.remove('is-active'); stage.append(img); }
+      if (!img.isConnected) { img.classList.remove('is-active'); stage.append(img.closest('picture') || img); }
       // Establish the inserted frame's initial opacity before starting the crossfade.
       void img.offsetWidth;
-      for (const frame of stage.children) frame.classList.toggle('manual-frame',manual);
+      for (const frame of stage.querySelectorAll('img')) frame.classList.toggle('manual-frame',manual);
       img.classList.add('is-active');
       if (previous !== img) previous?.classList.remove('is-active');
       loading = false; index = number; status.textContent = manual ? `第 ${index+1} 张：${slides[index].work.title}` : '';

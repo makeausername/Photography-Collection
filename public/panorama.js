@@ -34,6 +34,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
   const canvas = reuse?.container || node('div','panorama-player');
   life.signal.addEventListener('abort',()=>reuse?.dispose(),{once:true});
   canvas.tabIndex = 0;
+  canvas.setAttribute('role','group');
   canvas.setAttribute('aria-label','全景画面，方向键环顾，双击缩放');
   const status = node('div','pano-status');
   status.setAttribute('role','status');
@@ -115,9 +116,28 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     if(value)hint.hidden=true;
     if(!value||value==='tour')wake();
   }
+  const sensorMessage=node('span','pano-sensor-message');
+  sensorMessage.setAttribute('role','status');
+  sensorMessage.hidden=true;
+  function showSensorMessage(denied=false){
+    sensorMessage.textContent=denied?'请允许浏览器读取设备方向，再试一次。':'未收到方向数据，可拖动画面或稍后重试。';
+    sensorMessage.hidden=false;
+    if(toolsOpen)tools.scrollTop=tools.scrollHeight;
+  }
   const gyro=button('陀螺仪',async()=>{
-    try{gyro.setAttribute('aria-pressed',String(await instance.gyro()));}
-    catch{hint.textContent='请允许浏览器读取设备方向，再试一次';hint.hidden=false;}
+    if(!instance || gyro.getAttribute('aria-busy')==='true')return;
+    const ticket=generation;
+    sensorMessage.hidden=true;
+    gyro.setAttribute('aria-busy','true');
+    try{
+      const enabled=await instance.gyro();
+      if(ticket===generation)gyro.setAttribute('aria-pressed',String(enabled));
+    }catch(error){
+      if(ticket!==generation)return;
+      showSensorMessage(error?.message!=='no-orientation');
+    }finally{
+      if(ticket===generation)gyro.removeAttribute('aria-busy');
+    }
   });
   const quality=node('select','pano-quality');
   quality.setAttribute('aria-label','画质');
@@ -133,7 +153,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
   const scenes=button('场景',()=>{sceneList.hidden=!sceneList.hidden;scenes.setAttribute('aria-expanded',String(!sceneList.hidden));});
   extra.hidden=tools.hidden=sceneList.hidden=gyro.hidden=scenes.hidden=true;
   controls.append(extra);
-  tools.append(quality,planet,tour,replay,spin,gyro,scenes);
+  tools.append(quality,planet,tour,replay,spin,gyro,scenes,sensorMessage);
   controls.append(endMotion);
   const compact=matchMedia('(max-width:700px), (max-height:540px) and (orientation:landscape)');
   function arrangeControls(){
@@ -239,6 +259,8 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     instance=null;
     if(!transferred&&!reuse)canvas.replaceChildren();
     delete canvas.dataset.engine;delete canvas.dataset.tiles;delete canvas.dataset.level;
+    sensorMessage.hidden=true;
+    gyro.removeAttribute('aria-busy');
     toolsOpen=false;showTools();extra.hidden=gyro.hidden=true;arrangeControls();
     retryDetail.hidden=true;
   }
@@ -373,7 +395,8 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
             removed(){failed({status:404});},
             warning,recovered,
             spin(value){spin.setAttribute('aria-pressed',String(value));spin.textContent=value?'停止旋转':'自动旋转';},
-            gyro(enabled){gyro.hidden=false;gyro.setAttribute('aria-pressed',String(enabled));},
+            noOrientation(){if(ticket===generation)showSensorMessage();},
+            gyro(enabled){if(ticket!==generation)return;gyro.hidden=false;gyro.setAttribute('aria-pressed',String(enabled));},
             navigate
           }});
           if(ticket!==generation)return;

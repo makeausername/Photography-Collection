@@ -99,7 +99,7 @@ body:has(.photo-picker[open]) {overflow:hidden}
   #studio-tabs {gap:14px}
   #studio-tabs button {font-size:14px}
   .featured-columns {grid-template-columns:1fr}
-  .library-tools {gap:7px}
+  .library-tools {gap:8px}
   .selection-bar {gap:8px}
 }
 @media(max-width:720px) {
@@ -120,7 +120,7 @@ body:has(.photo-picker[open]) {overflow:hidden}
   #work-panel .toolbar .storage-actions {width:100%}
   #new-work {flex:1}
   #work-count {font-size:12px}
-  #work-panel .storage-actions {margin:0;gap:7px;flex-wrap:nowrap;display:flex;width:auto}
+  #work-panel .storage-actions {margin:0;gap:8px;flex-wrap:nowrap;display:flex;width:auto}
   #work-panel .toolbar button {width:auto;padding:7px 12px;font-size:13px;min-height:44px}
   .library-tools {display:grid;grid-template-columns:1fr auto auto;gap:8px}
   .library-tools input {grid-column:span 2;min-width:0}

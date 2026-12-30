@@ -97,7 +97,7 @@ body:has(.draft-screen[open]) {overflow:hidden}
   .entry-info small {order:3;width:100%}
   .entry-info button,.feature-save button,.version-details button {padding:7px 10px;font-size:13px}
   .journal-block-top span {white-space:nowrap}
-  .feature-save {gap:6px;flex-wrap:wrap;padding:8px 0 max(8px,env(safe-area-inset-bottom))}
+  .feature-save {gap:8px;flex-wrap:wrap;padding:8px 0 max(8px,env(safe-area-inset-bottom))}
   #featured-change {font-size:12px}
   .series-order-row {grid-template-columns:44px 1fr repeat(3,auto);gap:3px}
   .series-order-row button {padding:4px;font-size:12px;min-width:36px}
@@ -207,15 +207,18 @@ body:has(.draft-screen[open]) {overflow:hidden}
 #row-editor .row-tools { position:sticky; top:0; z-index:1 }
 @media(max-height:540px){ #row-editor .row-tools { position:static } }
 .studio-add .photo-field.picker-unavailable { white-space:normal; color:#4c594e; background:transparent; opacity:1 }
+.library-summary label.check-label:has(#select-page) { display:inline-flex; align-items:center; min-height:44px }
 .hero-editor-actions { flex-wrap:wrap }
 .hero-editor-actions button,.featured-row button { min-width:44px; min-height:44px }
 #angle-canvas { scroll-margin-block:10px 70px }
 #angle-canvas:focus-visible { outline:2px solid #40594a; outline-offset:2px }
 @media(max-width:650px){
-  .featured-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px }
+  .featured-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px }
+  #featured-panel .studio-add { gap:9px }
+  .library-tools :is(select,input) { min-height:44px }
   .featured-row span { grid-column:2/-1 }
   .featured-row img { width:100%; max-width:58px }
-  .hero-editor-actions { gap:4px }
+  .hero-editor-actions { gap:9px }
   .hero-editor-actions button { padding-inline:4px }
   .row-tools input { grid-column:1/-1; font-size:16px }
   .row-tools select { grid-row:3; grid-column:1/-1 }

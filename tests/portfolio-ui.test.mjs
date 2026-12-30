@@ -28,6 +28,17 @@ test('首屏分别说明空图库、无匹配结果和越界页，排除排序�
   assert.doesNotMatch(render('home',{q:'海'}),/换个关键词|不公开/);
 });
 
+test('宽幅封面首屏使用手机专用构图，普通图片保留响应式候选',()=>{
+  const render=width=>{
+    const db={settings:{},works:[{id:'sun',kind:'photo',title:'日落',width,height:1200}]};
+    return renderPublicPage('home',db.settings,null,null,{db});
+  };
+  const wide=render(2820);
+  assert.match(wide,/<picture><source media="[^"]+min-resolution:[^"]+" srcset="\/media\/sun\/image.jpg\?cover=phone"><img/);
+  assert.match(wide,/image.jpg\?w=1600 1600w/);
+  assert.doesNotMatch(render(1200),/cover=phone/);
+});
+
 test('系列首屏的标题、作品名和作者简介无需脚本改写',()=>{
   const series={id:'trip',title:'冬日',status:'published'};
   const db={settings:{bio:'我只拍山。'},series:[series],works:[
@@ -65,7 +76,9 @@ test('没有联系方式时不引向空白咨询页，保留合法授权渠道�
   const db={works:[work,{...work,id:'b'},{...work,id:'c',status:'draft'}],settings:{}};
   const render=settings=>renderPublicPage('work',settings,work,null,{origin:'https://example.com',db});
   assert.doesNotMatch(render({}),/about\?work=/);
-  assert.match(render({}),/照片仅供欣赏，使用须经授权/);
+  assert.doesNotMatch(renderPublicPage('about',{}),/联系与图片使用/);
+  assert.match(renderPublicPage('about',{email:'photo@example.com'}),/联系与图片使用/);
+  assert.match(render({}),/作品仅供欣赏，暂不接受授权申请/);
   assert.doesNotMatch(render({}),/work\/c"/);
   assert.match(render({wechat:'摄影'}),/about\?work=a/);
   work.vcgLicenseUrl='https://example.com/image';
