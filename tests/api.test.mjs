@@ -42,6 +42,25 @@ async function request(url,method='GET',body,authenticated=true,origin=base){
 }
 test('中文后台上传、访问控制、持久化及删除', async t => {
   dir = await mkdtemp(path.join(os.tmpdir(), 'photo-portfolio-test-')); await start(); t.after(stop);
+  await t.test('前后台静态文件指纹、gzip、旧版本回退与 HTML 缓存隔离', async () => {
+    for (const [route,name] of [['/','gallery'],['/admin','admin']]) {
+      const page = await request(route);
+      assert.doesNotMatch(page.headers.get('cache-control') || '',/immutable/);
+      const html = await page.text();
+      const script = html.match(/src="(\/(?:gallery|admin)\.js\?v=[a-f0-9]{20})"/)[1];
+      assert.ok(script.startsWith('/'+name+'.js'));
+      const css = html.match(/href="(\/style\.css\?v=[a-f0-9]{20})"/)[1];
+      for (const file of [script,css]) {
+        const fresh = await fetch(base+file,{headers:{'Accept-Encoding':'gzip'}});
+        assert.equal(fresh.headers.get('content-encoding'),'gzip');
+        assert.match(fresh.headers.get('cache-control'),/immutable/);
+        const uncompressed = await fetch(base+file,{headers:{'Accept-Encoding':'identity'}});
+        assert.equal(uncompressed.headers.get('content-encoding'), null);
+        assert.equal(await fresh.text(),await uncompressed.text());
+        assert.equal((await request(file+'0')).headers.get('cache-control'),'no-cache');
+      }
+    }
+  });
   await t.test('公共页面可直接访问且仅包含对应栏目', async () => {
     for (const [route, section] of [['/works', 'works'], ['/panoramas', 'panoramas'], ['/about', 'about']]) {
       const response = await request(route, 'GET', undefined, false);
@@ -110,7 +129,9 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     assert.equal((await request(photo.image)).status, 200); assert.equal((await request(pano.preview)).status, 200);
   });
   await t.test('私有全景母版与新引擎分级接口校验版本、发布状态和管理权限',async()=>{
-    assert.match(pano.image,/\.png$/);
+    assert.match(pano.image,/\.jpg$/);
+    const privateJpeg=Buffer.from(await (await request(pano.image)).arrayBuffer());
+    assert.deepEqual(await sharp(privateJpeg).raw().toBuffer(),await sharp(eq).raw().toBuffer());
     assert.equal((await request(pano.image,'GET',undefined,false)).status,404);
     const config=await request('/api/panorama/'+pano.id).then(r=>r.json());
     const prefix='/panorama/'+pano.id+'/hd/'+config.sphere.revision;
@@ -346,10 +367,29 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     const response = await request(visible.image,'GET',undefined,false);
     assert.equal(response.status,200); assert.equal(response.headers.get('cache-control'),'private, no-store');
     const marked = Buffer.from(await response.arrayBuffer());
-    const meta = await sharp(marked).metadata(); assert.equal(meta.height,2400); assert.ok(meta.width<2400);
+    const meta = await sharp(marked).metadata(); assert.equal(meta.height,2560); assert.ok(meta.width<2560);
+    const revalidate = tag => fetch(base+visible.image+'?w=1600',{headers:{
+      Accept:'image/webp','If-None-Match':tag,'Cache-Control':'max-age=0'
+    }});
+    const mobile=await fetch(base+visible.image+'?w=1600',{headers:{Accept:'image/webp'}});
+    assert.equal((await sharp(Buffer.from(await mobile.arrayBuffer())).metadata()).height,1600);
+    const originalTag = mobile.headers.get('etag');
+    assert.match(originalTag,/^"[a-f0-9]{64}"$/);
+    assert.equal(mobile.headers.get('cache-control'),'private, no-cache, must-revalidate');
+    const unchanged = await revalidate(originalTag);
+    assert.equal(unchanged.status,304);
+    assert.equal((await unchanged.arrayBuffer()).byteLength,0);
+    assert.equal((await request(visible.preview+'?w=1600')).status,400);
+    assert.equal((await request('/api/settings','PUT',{...settings,displayMax:2400})).status,200);
+    const legacy=await request(visible.image,'GET',undefined,false);
+    assert.equal((await sharp(Buffer.from(await legacy.arrayBuffer())).metadata()).height,2400);
     const thumb = await request(visible.preview,'GET',undefined,false).then(r=>r.arrayBuffer());
     assert.equal((await sharp(Buffer.from(thumb)).metadata()).height,1200);
     assert.equal((await request('/api/settings','PUT',{...settings,watermark:'off'})).status,200);
+    const unmarked=await revalidate(originalTag);
+    assert.equal(unmarked.status,200);
+    assert.notEqual(unmarked.headers.get('etag'),originalTag);
+    await unmarked.arrayBuffer();
     const clean = Buffer.from(await request(visible.image,'GET',undefined,false).then(r=>r.arrayBuffer()));
     assert.notDeepEqual(marked,clean);
     assert.equal((await request('/api/settings','PUT',settings)).status,200);
@@ -359,7 +399,9 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     const panoramaMeta = await sharp(Buffer.from(await request(panorama.image,'GET',undefined,false).then(r=>r.arrayBuffer()))).metadata();
     assert.equal(panoramaMeta.width,2048); assert.equal(panoramaMeta.height,1024);
     assert.equal((await request(`/media/${added.id}/original.jpg`,'GET',undefined,false)).status,404);
+    assert.equal((await revalidate(originalTag)).status,304);
     await request('/api/works/'+added.id,'DELETE');
+    assert.equal((await revalidate(originalTag)).status,404);
     assert.equal((await request(visible.image,'GET',undefined,false)).status,404);
   });
   await t.test('WebP 存储、响应式尺寸、JPEG 兼容和缓存不重复存储', async () => {
@@ -543,12 +585,21 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     for (const url of ['/api/share/'+photo.id,'/work/'+photo.id,'/work/'+photo.id+'/card.jpg','/work/'+photo.id+'/poster.jpg','/work/'+photo.id+'/qr.svg']) assert.equal((await request(url,'GET',undefined,false)).status,404);
   });
   await t.test('替换图片保持链接和资料，失败保留原图', async () => {
+    await request('/api/works/batch','PATCH',{ids:[photo.id],changes:{status:'published'}});
     const previous=(await request('/api/admin/portfolio').then(r=>r.json())).works.find(w=>w.id===photo.id);
+    const media = base+'/media/'+photo.id+'/preview.jpg?w=480';
+    const old = await fetch(media,{headers:{Accept:'image/webp'}});
+    assert.equal(old.status,200);
+    await old.arrayBuffer();
     const invalid=await request('/api/works/'+photo.id+'/image','POST',form(Buffer.from('invalid'),'photo'));assert.equal(invalid.status,400);
     assert.equal((await request('/api/admin/portfolio').then(r=>r.json())).works.find(w=>w.id===photo.id).image,previous.image);
     assert.equal((await request('/api/works/'+pano.id+'/image','POST',form(jpeg,'photo'))).status,400);
     const changed=await sharp({create:{width:900,height:600,channels:3,background:'#7c3841'}}).jpeg().toBuffer();
     const response=await request('/api/works/'+photo.id+'/image','POST',form(changed,'photo'));assert.equal(response.status,200);
+    const updated = await fetch(media,{headers:{Accept:'image/webp','If-None-Match':old.headers.get('etag'),'Cache-Control':'max-age=0'}});
+    assert.equal(updated.status,200);
+    assert.notEqual(updated.headers.get('etag'),old.headers.get('etag'));
+    await updated.arrayBuffer();
     const replacement=(await response.json()).work;assert.notEqual(replacement.image,previous.image);assert.equal(replacement.id,photo.id);
     for(const key of ['title','category','description','status','seriesId'])assert.equal(replacement[key],previous[key]);
     assert.equal((await request(previous.image)).status,404);assert.equal((await request(replacement.image)).status,200);photo=replacement;

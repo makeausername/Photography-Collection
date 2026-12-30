@@ -91,6 +91,12 @@ test('OSS 私有上传、混合读取、展示图直传、删除失败可重试'
   const {dir,db,client,store}=await setup(t);await mkdir(path.join(dir,'uploads'));
   await writeFile(path.join(dir,'uploads/legacy.jpg'),'legacy');
   assert.equal((await store.read('uploads/legacy.jpg')).toString(),'legacy');
+  const jpg=await sharp({create:{width:640,height:320,channels:3,background:'blue'}}).jpeg().toBuffer();
+  await store.put('uploads/sphere.jpg',jpg,'image/jpeg');
+  const sphere=db.asset('uploads/sphere.jpg');
+  assert.match(sphere.objectKey,/\.jpg$/);
+  assert.equal(client.objects.get(sphere.objectKey).headers['Content-Type'],'image/jpeg');
+  assert.deepEqual(await store.read('uploads/sphere.jpg'),jpg);
   const buffer=await sharp({create:{width:1200,height:800,channels:3,background:'red'}}).webp().toBuffer();
   await store.put('uploads/photo.webp',buffer);assert.deepEqual(await store.read('uploads/photo.webp'),buffer);
   await assert.rejects(access(path.join(dir,'uploads/photo.webp')));

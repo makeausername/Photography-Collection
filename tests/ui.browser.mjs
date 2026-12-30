@@ -1211,13 +1211,13 @@ test('前后台浏览器回归（临时库）',async t=>{
     assert.ok(await p.isDisabled('#start-upload'));
     await p.getByText('重试失败项（2）',{exact:true}).click();
     await p.waitForSelector('#queue-issues:visible');
-    assert.deepEqual(attempts,[0,0,1,0,1].map(n=>'travel-photo-'+n+'.jpg'));
+    assert.deepEqual(attempts,[0,0,1,0,1].map(n=>'travel-photo-'+n+'.webp'));
     assert.ok(!await p.isVisible('#start-upload'));
     await p.click('#queue-issues');
     await p.click('#start-upload');
     await p.waitForSelector('#queue-issues:visible');
     assert.equal(attempts.length,6);
-    assert.equal(attempts.at(-1),'pending.jpg');
+    assert.equal(attempts.at(-1),'pending.webp');
     await p.close();
   });
   await t.test('手机端封面和系列保存失败时提示可见，随记版本控件可点按',async()=>{

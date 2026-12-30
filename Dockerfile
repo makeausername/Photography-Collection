@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=node:22-bookworm-slim
+ARG NODE_IMAGE=node:26-bookworm-slim
 FROM ${NODE_IMAGE}
 ARG DEBIAN_REPO=http://deb.debian.org
 ARG NPM_REPO=https://registry.npmjs.org

@@ -119,7 +119,7 @@ load_profile(){
   fi
   caddy_source="${image_prefix}caddy:2-alpine"
   export KOSMO_CADDY_IMAGE=kosmoyonder-caddy:local
-  export KOSMO_NODE_IMAGE="${image_prefix}node:22-bookworm-slim"
+  export KOSMO_NODE_IMAGE="${image_prefix}node:26-bookworm-slim"
   export KOSMO_DEBIAN_REPO="$debian_repo" KOSMO_NPM_REPO="$npm_repo"
 }
 

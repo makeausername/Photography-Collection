@@ -1,3 +1,4 @@
+import { usageMap, statusOf } from './admin-usage.js';
 import { metadataInputs, batchRows, similar, signature } from './admin-rows.js';
 import { pointsOf,checkPoints } from './panorama-hotspots.js';
 import { acceptsEnquiries } from './contact.js';
@@ -10,6 +11,7 @@ import { mountInsights } from './admin-insights.js';
 import { mountJournalEditor, journalDirty, openJournal } from './admin-journal.js';
 import { mountStudio, studioDirty } from './admin-studio.js';
 import { categoryOptions } from './categories.js';
+import { optimizePhoto, setUploadImage, comparePhoto } from './admin-compression.js';
 
 const $ = s => document.querySelector(s);
 const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
@@ -20,7 +22,6 @@ const PAGE_SIZE = 24;
 let selectedIds = new Set();
 let queue = [];
 let uploadNeedsLogin = false, galleryNeedsRefresh = false, refreshingGallery = false;
-const statusOf = work => work.status || 'published';
 function showLogin() {
   $('#dashboard').hidden = true;
   $('#login-screen').hidden = false;
@@ -125,7 +126,7 @@ function renderDashboard() {
   mountJournalEditor({portfolio,api,json,toast});
   mountStudio({portfolio,api,json,refresh:dashboard,syncCommitted,toast});
   mountLifecycle({portfolio,api,json,refresh:dashboard,syncCommitted,toast,editDirty:()=>editDirty,
-    editVersion:()=>editingWork.editVersion,reloadWork:reloadWorkDraft,
+    editVersion:()=>editingWork.editVersion,editKind:()=>editingWork.kind,reloadWork:reloadWorkDraft,
     onReplaced:work=>{editingWork=work;$('#edit-preview').src=work.preview;$('#edit-credit').textContent='';}});
   if (restoring) restorePanel();
   observeFooters();
@@ -209,28 +210,6 @@ function syncSelection() {
     card.querySelector('input').checked = checked;
   }
   selectionState();
-}
-function usageMap() {
-  const {works,settings,series,journal,heroSlides} = portfolio;
-  const uses = new Map();
-  function mark(id,role) {
-    if (!id) return;
-    if (!uses.has(id)) uses.set(id,new Set());
-    uses.get(id).add(role);
-  }
-  for(const [kind,key,max] of [['photo','featuredPhotos',6],['panorama','featuredPanoramas',3]]) {
-    const ids = settings[key] || portfolio.autoFeatured?.[kind] || works.filter(w=>w.kind===kind && statusOf(w)==='published').slice(0,max).map(w=>w.id);
-    for(const id of ids) mark(id,'精选');
-  }
-  for(const slide of heroSlides || []) mark(slide.workId,'轮播');
-  for(const group of series || []) mark(group.coverWorkId,'系列封面');
-  for(const item of journal || []) for(const version of [item.draft,item.live]) {
-    mark(version?.coverWorkId,'随记');
-    for(const block of version?.blocks || []) mark(block.workId,'随记');
-  }
-  mark(settings.coverWorkId,'备用封面');
-  mark(settings.shareCoverWorkId,'分享封面');
-  return uses;
 }
 function orderedIds() {
   return filterWorks(portfolio.works,{sort:'custom'},order).map(w=>w.id);
@@ -323,7 +302,7 @@ function renderWorks() {
   gallery.dataset.size=size.value;
   $('#view-grid').setAttribute('aria-pressed',String(viewMode==='grid'));
   $('#view-list').setAttribute('aria-pressed',String(viewMode==='list'));
-  const references=usageMap(), groups=new Map(portfolio.series.map(s=>[s.id,s.title]));
+  const references=usageMap(portfolio), groups=new Map(portfolio.series.map(s=>[s.id,s.title]));
   gallery.replaceChildren(...currentWorks(filtered).map(work=>{
     const card=make('article','admin-card'), frame=make('div','admin-card-frame'), img=make('img');
     img.src=work.preview; img.alt=work.title; img.loading='lazy';img.draggable=false;
@@ -707,7 +686,7 @@ function fillWork(work,values){
   $('#edit-credit').textContent=work.demo?'示例图片 · '+(work.credit||''):'';
 }
 function edit(work) {
-  beginReplacement(work.id);editDirty=false;workConflicts=[];$('#work-form').reset();
+  beginReplacement(work.id,work.kind);editDirty=false;workConflicts=[];$('#work-form').reset();
   fillWork(work,workValues(work));message($('#work-message'),'');$('#edit-dialog').showModal();$('#edit-dialog .dialog-scroll').scrollTop=0;
 }
 async function reloadWorkDraft(){
@@ -922,7 +901,7 @@ issueFilter.onclick = () => {
 $('#jump-queue').onclick = () => {
   jumpToItem(queue.find(i=>i.state==='uploading') || queue.find(isIssue) || queue.find(i=>!i.row.hidden));
 };
-const defaults=()=>({year:dateField.value,kind:$('#work-kind').value});
+const defaults=()=>({year:dateField.value,kind:$('#work-kind').value,qualityMode:$('#upload-quality').value});
 $('#new-work').onclick=()=>{
   clearQueue();uploadForm.reset();$('#upload-options').disabled=false;updateDefaults();
   message($('#upload-message'),'');renderQueue();$('#upload-dialog').showModal();$('#upload-dialog .dialog-scroll').scrollTop=0;
@@ -967,9 +946,10 @@ function updateDefaults(){
   const panorama=$('#work-kind').value==='panorama';
   $('#pano-upload-help').hidden=!panorama;
   $('#photo-ratio-help').hidden=panorama;
+  $('#quality-field').hidden=panorama && !queue.some(item=>item.kind==='photo');
   for(const item of queue)if(item.state==='pending')item.refreshMeta();
 }
-$('#work-kind').onchange=exifToggle.onchange=dateField.oninput=updateDefaults;
+$('#upload-quality').onchange=$('#work-kind').onchange=exifToggle.onchange=dateField.oninput=updateDefaults;
 function updateSummary(){
   const {done,failed,pending,paused,percent}=queueStats(queue);
   const scanning=queue.filter(i=>!i.meta).length;
@@ -1057,6 +1037,7 @@ function renderQueue(){
       if(item.duplicate&&previous!==uploadFields(item,defaults(),exifToggle.checked).kind){
         item.duplicate=null;item.error='类型已更改，请单独重试';renderQueue();
       }else item.refreshMeta();
+      updateDefaults();
     };
     date.maxLength=20;date.placeholder='拍摄日期（选填）';date.setAttribute('aria-label','拍摄日期：'+item.file.name);
     date.oninput=()=>{item.dateOverride=date.value;};
@@ -1070,6 +1051,10 @@ function renderQueue(){
       for(const input of Object.values(inputs))input.value='';
       kind.value='';kind.onchange();
     };
+    const quality=make('p','photo-notes');
+    const compare=make('button','quiet quality-compare','对比画质');
+    compare.type='button';
+    compare.onclick=()=>comparePhoto(item.file,(item.original||defaults()).qualityMode,item.meta);
     item.refreshMeta=()=>{
       const m=item.meta;
       const values=item.state==='done'?item.fields:uploadFields(item,defaults(),exifToggle.checked);
@@ -1077,6 +1062,10 @@ function renderQueue(){
       const base=item.original||defaults();
       kind.options[0].textContent=(item.original?'原默认':'统一')+' · '+(base.kind==='panorama'?'全景':'照片');
       if(item.state==='done')kind.value=values.kind;
+      const full=values.kind==='panorama'||values.qualityMode==='full';
+      compare.hidden=full||uploading||item.state==='done'||!m;
+      quality.textContent=item.result && item.resultKind===values.kind ? item.result :
+        full?'保留原分辨率，移除拍摄信息':values.qualityMode==='small'?'节省空间 · 长边不超过 2560 px':'摄影级 · 长边不超过 3840 px';
       hint.textContent = m?.panorama && values.kind !== 'panorama' ? '2:1 · 请确认类型' : '';
       if(item.similar)hint.textContent+=' 画面相似：'+item.similar;
       meta.textContent=m?[m.width&&m.height?m.width+' × '+m.height:'',m.panorama && values.kind!=='panorama'?'疑似 2:1 全景，请确认类型':'',m.date?'EXIF '+m.date:'',m.equipment].filter(Boolean).join(' · ') || '无可用拍摄信息':'读取拍摄信息…';
@@ -1108,7 +1097,7 @@ function renderQueue(){
     expand(!!item.expanded);
     title.addEventListener('input',()=>{name.textContent=title.value || item.file.name;});
     options.append(kind,date,reset);
-    content.append(title,meta,options);
+    content.append(title,meta,options,quality,compare);
     if(item.state!=='done')content.append(container);
 
     const saved=item.state==='done'?item.fields:item.original;
@@ -1151,14 +1140,24 @@ function updateItem(item) {
   item.progress.value=item.percent;
   item.statusNode.textContent=item.state==='done'?(item.recovered?'此前已保存，已显示实际资料。请在作品库核对。':'已完成'):
     item.state==='paused'?item.pauseReason:item.state==='error'?item.error:
-    item.state==='uploading'?(item.percent===100?'正在处理图片…':'上传中 '+item.percent+'%'):'等待上传';
+    item.state==='uploading'?(item.optimizing?'正在本机处理…':item.percent===100?'正在保存图片…':'上传中 '+item.percent+'%'):'等待上传';
   item.statusNode.classList.toggle('upload-error',item.state==='error');
   if(uploading)updateSummary();
 }
-function uploadOne(item,allowDuplicate){
+async function uploadOne(item,allowDuplicate){
+  item.optimizing=true;
+  updateItem(item);
+  let result;
+  try {
+    result=await optimizePhoto(item.file,item.fields.kind,item.fields.qualityMode,item.meta);
+    item.result=result.summary;
+    item.resultKind=item.fields.kind;
+    item.refreshMeta();
+  } finally { item.optimizing=false; }
   return new Promise((resolve,reject)=>{
     const body=new FormData();
-    body.set('photo',item.file);body.set('title',item.title);body.set('uploadId',item.id);
+    setUploadImage(body,item.file,result);
+    body.set('title',item.title);body.set('uploadId',item.id);
     if(allowDuplicate){
       body.set('allowDuplicate','true');
       if(item.duplicate?.id)body.set('duplicateId',item.duplicate.id);

@@ -1,4 +1,5 @@
 import {renderBackupHealth,formatBytes} from './admin-monitor.js';
+import {optimizePhoto,setUploadImage,comparePhoto} from './admin-compression.js';
 import {withLockedControls,mergeConfig,conflictNotice} from './admin-drafts.js';
 const $=selector=>document.querySelector(selector);
 const node=(tag,text,cls)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(cls)item.className=cls;return item;};
@@ -7,8 +8,12 @@ let planSaving=false,backupRequest=0,planVersion,planBase;
 export const lifecycleDirty=()=>backupDirty || planSaving || busy || replacing || !!$('#replace-image-form')?.elements.photo.files.length;
 export const replacementBusy=()=>replacing;
 export const replacementDirty=()=>!!$('#replace-image-form')?.elements.photo.files.length;
-export function beginReplacement(id){
+export function beginReplacement(id,kind=context.editKind()){
   replacementId=id;$('#replace-image-form').reset();$('#replace-image-message').textContent='';$('#replace-image-preview').hidden=true;
+  const pano=kind==='panorama';
+  $('#replace-quality-field').hidden=pano;
+  $('#replace-pano-note').hidden=!pano;
+  $('#replace-compare').hidden=true;
   $('.replace-image-box').open=false;if(previewURL)URL.revokeObjectURL(previewURL);previewURL='';
 }
 const date=value=>value?new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'暂无';
@@ -121,7 +126,20 @@ export function mountLifecycle(next){
   loadBackups();
   $('#open-trash').onclick=async()=>{$('#trash-message').textContent='';try{const result=await context.api('/api/admin/trash');context.portfolio.trash=result.works;renderTrash();$('#trash-dialog').showModal();}catch(error){context.toast(error.message);}};
   $('#close-trash').onclick=()=>{if(!busy)$('#trash-dialog').close();};$('#trash-dialog').addEventListener('cancel',event=>{if(busy)event.preventDefault();});
-  $('#replace-image-form').elements.photo.onchange=()=>{if(previewURL)URL.revokeObjectURL(previewURL);const file=$('#replace-image-form').elements.photo.files[0];previewURL=file?URL.createObjectURL(file):'';$('#replace-image-preview').hidden=!file;if(file)$('#replace-image-preview').src=previewURL;};
+  const replacement=$('#replace-image-form').elements;
+  replacement.qualityMode.replaceChildren(...Array.from($('#upload-quality').options,o=>o.cloneNode(true)));
+  replacement.qualityMode.onchange=()=>{
+    $('#replace-compare').hidden=!replacement.photo.files.length||context.editKind()==='panorama'||replacement.qualityMode.value==='full';
+  };
+  replacement.photo.onchange=()=>{
+    if(previewURL)URL.revokeObjectURL(previewURL);
+    const file=replacement.photo.files[0];
+    previewURL=file?URL.createObjectURL(file):'';
+    $('#replace-image-preview').hidden=!file;
+    if(file)$('#replace-image-preview').src=previewURL;
+    replacement.qualityMode.onchange();
+  };
+  $('#replace-compare').onclick=()=>comparePhoto(replacement.photo.files[0],replacement.qualityMode.value);
   $('#replace-image-form').onsubmit=async event=>{
     event.preventDefault();if(replacing)return;if(context.editDirty()){$('#replace-image-message').textContent='请先保存作品信息，再替换图片。';return;}
     const body=new FormData(event.target);
@@ -129,6 +147,10 @@ export function mountLifecycle(next){
     replacing=true;$('#replace-image-message').textContent='正在处理新图片…';
     try{
       await withLockedControls($('#edit-dialog'),async()=>{
+        const file=body.get('photo');
+        const prepared=await optimizePhoto(file,context.editKind(),body.get('qualityMode'));
+        setUploadImage(body,file,prepared);
+        $('#replace-image-message').textContent='正在上传 · '+prepared.summary;
         let result;
         try{result=await confirmDuplicate(fields=>{
           for(const [key,value] of Object.entries(fields))body.set(key,value);

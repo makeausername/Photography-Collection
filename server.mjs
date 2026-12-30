@@ -1,9 +1,10 @@
-import { build } from 'esbuild';
+import { displayWarmup } from './lib/display-warmup.mjs';
+import { imageDelivery } from './lib/response-images.mjs';
+import { indexSnapshot, workById, publicById, memoized } from './lib/catalog.mjs';
+import { mountAssets } from './lib/static-assets.mjs';
 import { panoramaPyramids, revision, tileName, pyramidLevels } from './lib/panorama-pyramid.mjs';
 import { checkPoints,pointsOf } from './public/panorama-hotspots.js';
-import { gzipSync } from 'node:zlib';
 import { categoryFields } from './public/categories.js';
-import { panoramaRenderer } from './lib/panorama-renderer.mjs';
 import { offsiteBackup } from './lib/offsite-backup.mjs';
 import { mountJournal, journalEntries } from './lib/journal.mjs';
 import { panoramaConfig, panoramaTiles, warmPanoramas, viewAngles } from './lib/panorama-tiles.mjs';
@@ -15,7 +16,7 @@ import { openPortfolio } from './lib/database.mjs';
 import { createStorage } from './lib/storage.mjs';
 import { acquireDataLock } from './lib/runtime-lock.mjs';
 import { recycleWork, restoreWork, expiredTrash, referencedFiles, parseSeriesOrder, TRASH_DAYS } from './lib/work-lifecycle.mjs';
-import { prepareWorkImages } from './lib/work-images.mjs';
+import { prepareWorkImages,uploadHash } from './lib/work-images.mjs';
 import { automaticBackups } from './lib/automatic-backup.mjs';
 import { pageShare, pageShareArtwork } from './lib/page-sharing.mjs';
 import express from 'express';
@@ -25,7 +26,7 @@ import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renderPublicPage, validSocialURL } from './lib/public-pages.mjs';
+import { renderPublicPage as renderPage, validSocialURL } from './lib/public-pages.mjs';
 import { shareInfo, shareArtwork, qrImage } from './lib/sharing.mjs';
 import { protectionSettings, parseProtection, displayImages } from './lib/image-protection.mjs';
 
@@ -48,15 +49,27 @@ function writeJSON(file, value) {
   writeFileSync(file + '.tmp', JSON.stringify(value, null, 2), { mode: 0o600 });
   renameSync(file + '.tmp', file);
 }
-let db = repository.load();
+let db = indexSnapshot(repository.load());
 const hd=panoramaPyramids(path.join(dataDir,'panorama-pyramids'),storage);
+const warmDisplay = storage.provider === 'local' ?
+  displayWarmup(()=>db, displayImage, ()=>exporting || maintenance || activeWrites || hd.busy()) : () => {};
+const deliverImage = imageDelivery(storage);
 const syncHD=()=>hd.sync(db.works,protectionSettings(db.settings));
-const warm=warmPanoramas(tileImage,id=>({work:db.works.find(w=>w.id===id),settings:protectionSettings(db.settings)}));
+const warm=warmPanoramas(tileImage,id=>({work:workById(db,id),settings:protectionSettings(db.settings)}));
 function precompute(work) {
   if(work.kind==='panorama')hd.schedule(work,protectionSettings(db.settings));
 }
 let auth = existsSync(authPath) ? JSON.parse(readFileSync(authPath, 'utf8')) : null;
-const save = next => { repository.save(next); db = next; backups.noteWrite(); syncHD(); };
+function save(next) {
+  const previous = db;
+  repository.save(next, {immutable:next !== previous});
+  db = indexSnapshot(next, previous);
+  backups.noteWrite();
+  if (previous.works !== db.works || previous.settings !== db.settings) {
+    syncHD();
+    warmDisplay(previous);
+  }
+}
 function setPassword(password) {
   const salt = randomBytes(32).toString('hex');
   auth = { salt, hash: scryptSync(password, salt, 64).toString('hex') };
@@ -98,6 +111,10 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '256kb' }));
+const layout = await mountAssets(app,root);
+function renderPublicPage(page,settings,work,sharing,context) {
+  return renderPage(page,settings,work,sharing,{...context,layout});
+}
 const published = work => work.status !== 'draft';
 app.get('/api/portfolio', (req, res) => {
   const works = db.works.filter(published).map(publicWork);
@@ -107,7 +124,7 @@ app.get('/api/portfolio', (req, res) => {
 app.post('/api/events',(req,res)=>{
   const {work='',event}=req.body || {};
   if(typeof work!=='string'||work.length>80||!['view','share','contact'].includes(event))return res.sendStatus(400);
-  if(work&&!db.works.some(w=>w.id===work&&published(w)))return res.sendStatus(404);
+  if(work&&!publicById(db,work))return res.sendStatus(404);
   if(!isAdmin(req)&&req.get('DNT')!=='1')stats.record(work,event,req.ip || '');
   res.sendStatus(204);
 });
@@ -122,14 +139,14 @@ app.get('/api/library-facets',(req,res)=>{
   const values=key=>[...new Set(works.map(w=>key==='year'?workYear(w):w[key]).filter(Boolean))].sort((a,b)=>b.localeCompare(a,'zh-CN'));
   res.json({locations:values('location'),years:values('year')});
 });
-app.get('/api/site', (req, res) => res.json(siteData(db, protectionSettings(db.settings))));
+app.get('/api/site', (req, res) => res.json(memoized(db,'site',()=>siteData(db, protectionSettings(db.settings)))));
 mountJournal(app,{admin,snapshot:()=>db,save,render:renderPublicPage,origin:req=>publicOrigin(req)});
 app.get('/api/library', (req, res) => {
   if (req.query.series && !publicSeries(db).some(series => series.id === req.query.series)) return res.sendStatus(404);
   res.json(libraryPage(db, req.query));
 });
 app.get('/api/work/:id', (req, res) => {
-  const work = db.works.find(work => work.id === req.params.id && published(work));
+  const work = publicById(db,req.params.id);
   if (!work) return res.sendStatus(404);
   // A list owns its order. Only standalone permalinks infer a series.
   const { scope, series } = req.query;
@@ -151,14 +168,14 @@ app.get('/api/work/:id', (req, res) => {
     info.panorama=viewerConfig(work);
     info.revision=panoramaRevision(work);
     info.scenes=[previous,next].flatMap(id=>{
-      const item=db.works.find(w=>w.id===id&&w.kind==='panorama'&&published(w));
+      const item=publicById(db,id,'panorama');
       if(!item)return [];
       const {levels,size,ready}=hd.describe(item,protectionSettings(db.settings));
       return [{id,title:item.title,preview:publicWork(item).preview,tiled:!!panoramaConfig(item).multiRes,
         revision:revision(item,protectionSettings(db.settings)),yaw:item.yaw,pitch:item.pitch,size,levels:ready?levels:[]}];
     });
     info.preload=[next,previous].filter(Boolean).flatMap(id=>{
-      const item=db.works.find(w=>w.id===id && published(w) && w.kind==='panorama');
+      const item=publicById(db,id,'panorama');
       return item && panoramaConfig(item).multiRes?[{id,revision:panoramaRevision(item)}]:[];
     });
   }
@@ -169,7 +186,7 @@ app.put('/api/featured', admin, (req, res) => {
   const patch = {};
   for (const [key, kind, max] of [['featuredPhotos', 'photo', 6], ['featuredPanoramas', 'panorama', 3]]) {
     const ids = req.body[key];
-    if (!Array.isArray(ids) || ids.length > max || new Set(ids).size !== ids.length || ids.some(id => !db.works.some(work => work.id === id && work.kind === kind && published(work)))) return res.status(400).json({ error: '精选只能选择已发布作品，照片最多六张，全景最多三个' });
+    if (!Array.isArray(ids) || ids.length > max || new Set(ids).size !== ids.length || ids.some(id => !publicById(db,id,kind))) return res.status(400).json({ error: '精选只能选择已发布作品，照片最多六张，全景最多三个' });
     patch[key] = ids;
   }
   save({ ...db, settings: { ...db.settings, ...patch } });
@@ -222,13 +239,13 @@ const editable = record => ({...record, editVersion:editVersion(record)});
 // hidden or removed cover is no longer selectable, even in a legacy database.
 function adminSettings(){
   const settings=protectionSettings(db.settings);
-  const usable=(id,photoOnly)=>id&&db.works.some(w=>w.id===id&&published(w)&&(!photoOnly||w.kind==='photo'));
+  const usable=(id,photoOnly)=>id&&publicById(db,id,photoOnly?'photo':undefined);
   if(!usable(settings.coverWorkId,true))settings.coverWorkId='';
   if(!usable(settings.shareCoverWorkId,false))settings.shareCoverWorkId='';
   return settings;
 }
 function adminSeries(series){
-  if(!series.coverWorkId||db.works.some(w=>w.id===series.coverWorkId&&w.seriesId===series.id&&published(w)))return series;
+  if(!series.coverWorkId||publicById(db,series.coverWorkId)?.seriesId===series.id)return series;
   return {...series,coverWorkId:''};
 }
 function siteFields(settings=adminSettings()){
@@ -241,7 +258,7 @@ function featuredSelection(){
 }
 function heroSelection(){
   const {heroSlides,heroAutoplay='on',heroInterval=7}=db.settings;
-  const slides=Array.isArray(heroSlides)?heroSlides.filter(slide=>db.works.some(w=>w.id===slide.workId&&w.kind==='photo'&&published(w))):resolveHeroSlides(db);
+  const slides=Array.isArray(heroSlides)?heroSlides.filter(slide=>publicById(db,slide.workId,'photo')):resolveHeroSlides(db);
   return {slides,heroAutoplay,heroInterval};
 }
 function checkEdit(res, record, version, latest) {
@@ -265,7 +282,7 @@ app.put('/api/series/:id', admin, (req, res) => {
   const title = text(req.body.title, 80), status = req.body.status || current.status;
   if (!title || !['draft', 'published'].includes(status)) return res.status(400).json({error:'请填写系列名称并选择发布状态'});
   const coverWorkId = text(req.body.coverWorkId, 80);
-  if (coverWorkId && !db.works.some(work => work.id === coverWorkId && work.seriesId === current.id && published(work))) return res.status(400).json({error:'封面请选择该系列已发布的作品'});
+  if (coverWorkId && publicById(db,coverWorkId)?.seriesId !== current.id) return res.status(400).json({error:'封面请选择该系列已发布的作品'});
   let workOrder=current.workOrder;
   if(req.body.workOrder!==undefined) {try{workOrder=parseSeriesOrder(req.body.workOrder,db.works,current.id);}catch(error){return res.status(409).json({code:'MEMBERS_CHANGED',error:error.message});}}
   const updated = {...current, title, location:text(req.body.location,100), period:text(req.body.period,80), description:text(req.body.description,1500), status, coverWorkId,...(workOrder?{workOrder}:{})};
@@ -313,7 +330,7 @@ function workFields(body,kind=body.kind,sourceId) {
   if(kind==='panorama'){
     link.hotspotTarget=text(body.hotspotTarget,80);
     const validateTarget=id=>{
-      if(!id||id===sourceId||!db.works.some(w=>w.id===id&&w.kind==='panorama'))throw Error('请选择另一幅有效的全景作品');
+      if(!id||id===sourceId||workById(db,id)?.kind!=='panorama')throw Error('请选择另一幅有效的全景作品');
     };
     if(link.hotspotTarget)validateTarget(link.hotspotTarget);
     const extra=body.extraHotspots??[];
@@ -328,7 +345,7 @@ function workFields(body,kind=body.kind,sourceId) {
     link.hotspotYaw=point.yaw;link.hotspotPitch=point.pitch;
     const points=pointsOf(link),{error}=checkPoints(points);
     if(error){
-      const old=db.works.find(w=>w.id===sourceId);
+      const old=workById(db,sourceId);
       if(!old||JSON.stringify(pointsOf(old))!==JSON.stringify(points))throw Error(error);
     }
   }
@@ -360,7 +377,7 @@ function rejectDuplicate(req, res, kind, sourceHash, excludeId) {
   res.status(409).json({ error: '这张图片已经上传：' + duplicate.title, duplicate: { id: duplicate.id, title: duplicate.title } });
   return true;
 }
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024, files: 1, fields: 14 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024, files: 1, fields: 18 } });
 app.post('/api/profile-photo', admin, upload.single('photo'), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({error:'请选择照片'});
@@ -401,21 +418,16 @@ app.post('/api/works', admin, upload.single('photo'), async (req, res, next) => 
     const status = workStatus(req.body.status);
     if (!req.file) return res.status(400).json({ error: '请选择照片' });
     const kind = req.body.kind === 'panorama' ? 'panorama' : 'photo';
-    const sourceHash = createHash('sha256').update(req.file.buffer).digest('hex');
+    const sourceHash = uploadHash(req.file.buffer,req.body);
     releaseImage = await lockSource(kind, sourceHash);
     if (rejectDuplicate(req, res, kind, sourceHash)) return;
-    const meta = await sharp(req.file.buffer, { limitInputPixels: 160000000 }).metadata();
-    if (!['jpeg', 'png', 'webp'].includes(meta.format) || (meta.pages || 1) > 1) return res.status(400).json({ error: '请上传静态 JPG、PNG 或 WebP 图片' });
-    const rotated = [5, 6, 7, 8].includes(meta.orientation);
-    const ratio = rotated ? meta.height / meta.width : meta.width / meta.height;
-    if (kind === 'panorama' && Math.abs(ratio - 2) > 0.03) return res.status(400).json({ error: '360° 全景需要宽高比为 2:1 的完整球形全景图，请先在相机软件中拼接导出' });
-    const prepared=await prepareWorkImages(req.file.buffer,kind,storage,sourceHash);
+    const prepared=await prepareWorkImages(req.file.buffer,kind,storage,sourceHash,req.body);
     image=path.basename(prepared.image); preview=path.basename(prepared.preview);
     const work = { id:randomUUID(), ...fields, ...prepared, kind, status, ...(uploadId ? { uploadId } : {}), demo: false, createdAt: new Date().toISOString() };
-    save({ ...db, works: [work, ...db.works] }); precompute(work); res.status(201).json(editable(work));
+    save({ ...db, works: [work, ...db.works] }); res.status(201).json(editable(work));
   } catch (error) {
     for (const file of [image, preview].filter(Boolean)) await storage.remove('uploads/'+file).catch(()=>{});
-    if (/标题|分类|状态|系列|授权|全景显示|Input|image|pixel|buffer|unsupported|corrupt/i.test(error.message)) return res.status(400).json({ error: /标题|分类|状态|系列|授权|全景显示/.test(error.message) ? error.message : '图片无法读取或像素过大，请导出为 JPG 后重试（最大 1.6 亿像素）' });
+    if (/标题|分类|状态|系列|授权|全景|图片|静态|Input|image|pixel|buffer|unsupported|corrupt/i.test(error.message)) return res.status(400).json({ error: /标题|分类|状态|系列|授权|全景|^请选择静态|^图片格式/.test(error.message) ? error.message : '图片无法读取或像素过大，请导出为 JPG 后重试（最大 1.6 亿像素）' });
     next(error);
   } finally {
     releaseImage?.();
@@ -427,7 +439,7 @@ app.patch('/api/works/batch', admin, (req, res) => {
   if(!rows||typeof rows!=='object'||Array.isArray(rows)||Object.keys(rows).some(id=>!Array.isArray(ids)||!ids.includes(id)))return res.status(400).json({error:'逐张编辑范围无效'});
   if (!Array.isArray(ids) || !ids.length || ids.length > 200 || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) return res.status(400).json({ error: '请选择 1～200 幅作品' });
   if (!changes || typeof changes !== 'object' || Array.isArray(changes) || (!Object.keys(changes).length && !Object.keys(rows).length) || Object.keys(changes).some(key => !['category', 'location', 'status', 'seriesId'].includes(key))) return res.status(400).json({ error: '请选择要修改的题材、地点或发布状态' });
-  if (ids.some(id => !db.works.some(work => work.id === id))) return res.status(404).json({ error: '部分作品已不存在，请刷新后重新选择' });
+  if (ids.some(id => !workById(db,id))) return res.status(404).json({ error: '部分作品已不存在，请刷新后重新选择' });
   try {
     const patch = {};
     if ('category' in changes) { patch.category = text(changes.category, 40); if (!patch.category) throw Error('作品题材不能为空'); }
@@ -456,10 +468,10 @@ app.patch('/api/works/batch', admin, (req, res) => {
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.put('/api/works/:id', admin, (req, res) => {
-  const work = db.works.find(x => x.id === req.params.id);
+  const work = workById(db,req.params.id);
   if (!work) return res.status(404).json({ error: '作品不存在' });
   if(!checkEdit(res,work,req.body?.editVersion))return;
-  try { const updated = { ...work, ...workFields({ ...work, ...req.body }, work.kind,work.id), status: workStatus(req.body.status, work.status || 'published') }; save({ ...db, works: db.works.map(w => w.id === work.id ? updated : w) }); precompute(updated); res.json(editable(updated)); }
+  try { const updated = { ...work, ...workFields({ ...work, ...req.body }, work.kind,work.id), status: workStatus(req.body.status, work.status || 'published') }; save({ ...db, works: db.works.map(w => w.id === work.id ? updated : w) }); res.json(editable(updated)); }
   catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post('/api/works/:id/first', admin, (req, res) => {
@@ -469,7 +481,7 @@ app.post('/api/works/:id/first', admin, (req, res) => {
   res.json({ok:true,first:editable(db.works[0])});
 });
 app.delete('/api/works/:id', admin, (req, res) => {
-  const current=db.works.find(w=>w.id===req.params.id);
+  const current=workById(db,req.params.id);
   if(!current)return res.status(404).json({error:'作品不存在'});
   if(!checkEdit(res,current,req.body?.editVersion))return;
   try{save(recycleWork(db,req.params.id));res.json({ok:true,retentionDays:TRASH_DAYS,work:editable(db.trash[0])});}
@@ -510,22 +522,22 @@ app.delete('/api/admin/trash/:id',admin,async(req,res)=>{
 });
 const replacing=new Set();
 app.post('/api/works/:id/image',admin,upload.single('photo'),async(req,res)=>{
-  const work=db.works.find(item=>item.id===req.params.id);
+  const work=workById(db,req.params.id);
   if(!work)return res.status(404).json({error:'作品不存在'});
   if(!req.file)return res.status(400).json({error:'请选择替换图片'});
   if(!checkEdit(res,work,req.body.editVersion))return;
   if(replacing.has(work.id))return res.status(409).json({error:'这幅作品正在替换，请稍后重试'});
   replacing.add(work.id);let prepared,switched=false,release;
   try {
-    const sourceHash=createHash('sha256').update(req.file.buffer).digest('hex');
+    const sourceHash=uploadHash(req.file.buffer,req.body);
     release=await lockSource(work.kind,sourceHash);
     if(rejectDuplicate(req,res,work.kind,sourceHash,work.id))return;
-    prepared=await prepareWorkImages(req.file.buffer,work.kind,storage,sourceHash);
-    const current=db.works.find(item=>item.id===work.id);
+    prepared=await prepareWorkImages(req.file.buffer,work.kind,storage,sourceHash,req.body);
+    const current=workById(db,work.id);
     if(!checkEdit(res,current,req.body.editVersion))return;
     const updated={...current,...prepared,demo:false};
     if(current.demo)for(const key of ['credit','source','licenseUrl'])delete updated[key];
-    save({...db,works:db.works.map(item=>item.id===work.id?updated:item)});switched=true;precompute(updated);
+    save({...db,works:db.works.map(item=>item.id===work.id?updated:item)});switched=true;
     const cleanupPending=await removeUnusedFiles([work.image,work.preview]);
     res.json({work:editable(updated),cleanupPending});
   } catch {res.status(400).json({error:'替换未完成。请检查图片格式、全景比例和存储连接；原图片仍保留。'});}
@@ -545,9 +557,9 @@ app.put('/api/settings', admin, (req, res) => {
   const email = text(body.email, 150);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: '邮箱格式不正确' });
   const coverWorkId = body.coverWorkId === undefined ? fields.coverWorkId : text(body.coverWorkId, 80);
-  if (coverWorkId && !db.works.some(work => work.id === coverWorkId && work.kind === 'photo' && published(work))) return res.status(400).json({ error: '请选择已发布的普通照片作为首页封面' });
+  if (coverWorkId && !publicById(db,coverWorkId,'photo')) return res.status(400).json({ error: '请选择已发布的普通照片作为首页封面' });
   const shareCoverWorkId=body.shareCoverWorkId===undefined?fields.shareCoverWorkId:text(body.shareCoverWorkId,80);
-  if(shareCoverWorkId&&!db.works.some(work=>work.id===shareCoverWorkId&&published(work)))return res.status(400).json({error:'分享封面请选择已发布作品'});
+  if(shareCoverWorkId&&!publicById(db,shareCoverWorkId))return res.status(400).json({error:'分享封面请选择已发布作品'});
   const footer = Object.fromEntries([['homeIntro', 180], ['xiaohongshuUrl', 500], ['vcgUrl', 500], ['tuchongUrl', 500], ['icpNumber', 60], ['policeNumber', 60]].map(([key, max]) => [key, text(body[key] ?? db.settings[key], max)]));
   for (const key of ['vcgUrl','tuchongUrl']) if (footer[key] && !validSocialURL(footer[key])) return res.status(400).json({error:'请填写有效的 HTTPS 图库主页链接'});
   if (footer.xiaohongshuUrl && !validSocialURL(footer.xiaohongshuUrl)) return res.status(400).json({ error: '请填写有效的 HTTPS 小红书主页链接' });
@@ -562,14 +574,6 @@ app.post('/api/password', admin, (req, res) => {
   if (typeof password !== 'string' || password.length < 12 || password.length > 128) return res.status(400).json({ error: '新密码需要 12～128 个字符' });
   setPassword(password); sessions.clear(); session(req, res); res.json({ ok: true });
 });
-async function deliverImage(res,buffer,format,allowed=()=>true) {
-  const type=format==='webp'?'image/webp':'image/jpeg';
-  const key=createHash('sha256').update(buffer).digest('hex')+'.'+format;
-  const url=await storage.deliveryURL(key,buffer,type,res.req.method==='HEAD'?'HEAD':'GET');
-  if(!allowed())return res.sendStatus(404);
-  if(url)return res.redirect(302,url);
-  res.type(type).send(buffer);
-}
 async function tileStatus(req,res){
   const work=db.works.find(w=>w.id===req.params.id&&w.kind==='panorama');
   if(!work)return res.sendStatus(404);
@@ -591,7 +595,7 @@ function viewerConfig(work){
   config.sphere=hd.describe(work,protectionSettings(db.settings));
   const points=[{id:work.hotspotTarget,yaw:work.hotspotYaw,pitch:work.hotspotPitch},...(work.extraHotspots||[])];
   config.hotspots=points.flatMap(point=>{
-    const target=db.works.find(w=>w.id===point.id && w.id!==work.id && w.kind==='panorama' && published(w));
+    const target=point.id!==work.id && publicById(db,point.id,'panorama');
     return target?[{id:target.id,title:target.title,yaw:point.yaw??0,pitch:point.pitch??0}]:[];
   });
   if(config.hotspots.length)config.hotspot=config.hotspots[0];
@@ -606,8 +610,10 @@ app.get(hdRoutes.map(route=>'/api/admin'+route),admin,serveHD(true));
 function serveHD(preview){return async(req,res)=>{
   res.set('Cache-Control','private, no-store');
   const {id,rev,l,x,y}=req.params;
-  const resolve=()=>db.works.find(w=>w.id===id && w.kind==='panorama' && (preview||published(w)) &&
-    revision(w,protectionSettings(db.settings))===rev);
+  const resolve=()=>{
+    const w=workById(db,id);
+    if(w?.kind==='panorama' && (preview||published(w)) && revision(w,protectionSettings(db.settings))===rev) return w;
+  };
   const w=resolve();
   if(!w || (l!==undefined && ![l,x,y].every(v=>/^\d{1,3}$/.test(v))))return res.sendStatus(404);
   const settings=protectionSettings(db.settings);
@@ -621,7 +627,7 @@ function serveHD(preview){return async(req,res)=>{
 };}
 app.get('/panorama/:id/base',async(req,res)=>{
   res.set('Cache-Control','private, no-store');
-  const lookup=()=>db.works.find(w=>w.id===req.params.id&&w.kind==='panorama'&&published(w));
+  const lookup=()=>publicById(db,req.params.id,'panorama');
   const work=lookup();
   if(!work||!panoramaConfig(work).multiRes)return res.sendStatus(404);
   const revision=panoramaRevision(work);
@@ -639,7 +645,7 @@ app.get('/panorama/:id/base',async(req,res)=>{
   }catch{if(needed())res.sendStatus(503);}
 });
 app.get('/api/panorama/:id',(req,res)=>{
- const work=db.works.find(w=>w.id===req.params.id&&w.kind==='panorama'&&published(w));
+ const work=publicById(db,req.params.id,'panorama');
  if(!work)return res.sendStatus(404);
  res.json(viewerConfig(work));
  // Existing portfolios may predate tiling. Complete their unseen base faces too.
@@ -647,9 +653,9 @@ app.get('/api/panorama/:id',(req,res)=>{
 });
 app.get('/panorama/:id/:level/:face/:x/:tile',async(req,res)=>{
  res.set('Cache-Control','private, no-store');
- const work=db.works.find(w=>w.id===req.params.id&&w.kind==='panorama'&&published(w));
+ const work=publicById(db,req.params.id,'panorama');
  if(!work||!/^\d+\.webp$/.test(req.params.tile))return res.sendStatus(404);
- const settings=protectionSettings(db.settings),same=()=>db.works.some(w=>w.id===work.id&&w.image===work.image&&published(w))&&JSON.stringify(protectionSettings(db.settings))===JSON.stringify(settings);
+ const settings=protectionSettings(db.settings),same=()=>(publicById(db,work.id)?.image===work.image)&&JSON.stringify(protectionSettings(db.settings))===JSON.stringify(settings);
  try{
    const buffer=await tileImage(work,settings,{
      level:Number(req.params.level),face:req.params.face,x:Number(req.params.x),
@@ -664,21 +670,23 @@ app.get('/panorama/:id/:level/:face/:x/:tile',async(req,res)=>{
 });
 app.get('/media/:id/:variant', async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
-  const work = db.works.find(w => w.id === req.params.id && published(w));
+  const work = publicById(db,req.params.id);
   if (!work || !['image.jpg', 'preview.jpg', 'image.webp'].includes(req.params.variant)) return res.sendStatus(404);
   const width = req.query.w === undefined ? 0 : Number(req.query.w);
-  if (req.query.w !== undefined && !['480', '960'].includes(req.query.w)) return res.sendStatus(400);
+  if (req.query.w !== undefined && !['480', '960', '1600'].includes(req.query.w)) return res.sendStatus(400);
   if (width && work.kind === 'panorama' && req.params.variant.startsWith('image.')) return res.sendStatus(400);
   const settings = protectionSettings(db.settings);
+  if(width===1600 && (req.params.variant==='preview.jpg' || work.kind!=='photo'))return res.sendStatus(400);
   res.vary('Accept');
   try {
     const webp = await displayImage(work, req.params.variant.split('.')[0], settings, width);
     // Old clients receive JPEG without retaining another disk copy.
     const format = req.params.variant.endsWith('.webp') ? 'webp' : req.accepts(['image/webp', 'image/jpeg']) === 'image/webp' && /image\/webp/i.test(req.get('Accept') || '') ? 'webp' : 'jpg';
-    const content = format === 'webp' ? webp : await sharp(webp).jpeg({ quality: 90 }).toBuffer();
-    if (!db.works.some(w => w.id === work.id && published(w))) return res.sendStatus(404);
+    const content = format === 'webp' ? webp : await displayImage.jpeg(webp);
+    if (!publicById(db,work.id)) return res.sendStatus(404);
     if (JSON.stringify(settings) !== JSON.stringify(protectionSettings(db.settings))) return res.sendStatus(503);
-    await deliverImage(res,content,format,()=>db.works.some(w=>w.id===work.id&&w.image===work.image&&published(w)) && JSON.stringify(settings)===JSON.stringify(protectionSettings(db.settings)));
+    await deliverImage(res,content,format,()=>publicById(db,work.id)?.image===work.image &&
+      JSON.stringify(settings)===JSON.stringify(protectionSettings(db.settings)),format==='webp');
   } catch { res.status(503).send('图片暂时无法显示，请稍后重试'); }
 });
 const publicOrigin = req => {
@@ -708,20 +716,20 @@ async function pageShareAsset(req,res){
 app.get('/share/site/:asset',pageShareAsset);
 app.get('/share/series/:id/:asset',pageShareAsset);
 app.get('/api/share/:id', (req,res) => {
-  const work = db.works.find(w => w.id === req.params.id && published(w));
+  const work = publicById(db,req.params.id);
   if (!work) return res.sendStatus(404);
   res.json(shareInfo(work, db.settings, publicOrigin(req)));
 });
 app.get('/work/:id', (req,res) => {
   res.set('Cache-Control', 'private, no-store');
-  const work = db.works.find(w => w.id === req.params.id && published(w));
+  const work = publicById(db,req.params.id);
   if (!work) return res.status(404).type('html').send(renderPublicPage('notfound', db.settings));
   res.type('html').send(renderPublicPage('work', db.settings, work, shareInfo(work,db.settings,publicOrigin(req)), { origin: publicOrigin(req), db }));
 });
 let shareJobs = 0;
 app.get('/work/:id/:asset', async (req,res) => {
   res.set('Cache-Control','private, no-store');
-  const work = db.works.find(w => w.id === req.params.id && published(w));
+  const work = publicById(db,req.params.id);
   if (!work || !['card.jpg','poster.jpg','qr.svg'].includes(req.params.asset)) return res.sendStatus(404);
   if (shareJobs >= 4) return res.status(503).send('分享图片正在准备，请稍后重试');
   shareJobs++;
@@ -734,10 +742,10 @@ app.get('/work/:id/:asset', async (req,res) => {
       const source = await displayImage(work, 'preview', {...settings,watermark:'on'});
       content = await shareArtwork(work,settings,info,source,req.params.asset === 'poster.jpg');
     }
-    if (!db.works.some(w => w.id === work.id && published(w))) return res.sendStatus(404);
+    if (!publicById(db,work.id)) return res.sendStatus(404);
     if (JSON.stringify(settings) !== JSON.stringify(protectionSettings(db.settings))) return res.sendStatus(503);
     if(req.params.asset.endsWith('.svg'))res.type('svg').send(content);
-    else await deliverImage(res,content,'jpg',()=>db.works.some(w=>w.id===work.id&&w.image===work.image&&published(w)) && JSON.stringify(settings)===JSON.stringify(protectionSettings(db.settings)));
+    else await deliverImage(res,content,'jpg',()=>(publicById(db,work.id)?.image===work.image) && JSON.stringify(settings)===JSON.stringify(protectionSettings(db.settings)));
   } catch { res.status(503).send('分享图片生成失败，请稍后重试'); }
   finally { shareJobs--; }
 });
@@ -747,28 +755,8 @@ app.use('/uploads', async (req, res) => {
   if (![...db.works,...(db.trash || [])].some(work => (work.image === url || work.preview === url) && isAdmin(req))) return res.sendStatus(404);
   try {res.type(path.extname(url)).send(await storage.read(url.slice(1)));}catch {res.sendStatus(503);}
 });
-// Bundle the pinned ESM modules locally. Only the panorama viewer downloads the result.
-const sphereBuild=await build({entryPoints:[path.join(root,'lib/sphere-client.js')],bundle:true,
-  format:'esm',minify:true,write:false,target:'es2022',legalComments:'inline'});
-const notices=['@photo-sphere-viewer/core','@photo-sphere-viewer/gyroscope-plugin','three']
-  .map(name=>readFileSync(path.join(root,'node_modules',name,'LICENSE'),'utf8')).join('\n');
-const sphereBundle=Buffer.concat([Buffer.from('/*!\n'+notices+'\n*/\n'),sphereBuild.outputFiles[0].contents]);
-const sphereGzip=gzipSync(sphereBundle);
-app.get('/vendor/sphere.js',(req,res)=>{
-  res.vary('Accept-Encoding').type('js');
-  if(req.acceptsEncodings('gzip'))return res.set('Content-Encoding','gzip').send(sphereGzip);
-  res.send(sphereBundle);
-});
-app.get('/vendor/sphere.css',(req,res)=>res.sendFile(path.join(root,'node_modules/@photo-sphere-viewer/core/index.css')));
-const rendererScript=panoramaRenderer();
-const compressedRenderer=gzipSync(rendererScript);
-app.get('/vendor/pannellum/portfolio.js',(req,res)=>{
-  res.vary('Accept-Encoding').type('js');
-  if(req.acceptsEncodings('gzip'))return res.set('Content-Encoding','gzip').send(compressedRenderer);
-  res.send(rendererScript);
-});
 app.use('/vendor/pannellum', express.static(path.join(root, 'node_modules/pannellum/build'), { maxAge: '1d' }));
-app.get('/admin', (req, res) => res.sendFile(path.join(root, 'public/admin.html')));
+
 for (const [route, page] of [['/', 'home'], ['/works', 'works'], ['/panoramas', 'panoramas'], ['/about', 'about']]) {
   app.get(route, (req, res) => res.type('html').send(renderPublicPage(page, db.settings, undefined, undefined, { origin: publicOrigin(req), db, query: req.query })));
 }
@@ -813,6 +801,7 @@ const httpServer = app.listen(port, host, () => console.log(`摄影作品集已�
 httpServer.requestTimeout = 20 * 60 * 1000;
 backups.listen();
 syncHD();
+warmDisplay();
 async function cleanExpiredTrash(){
   if(exporting||maintenance||activeWrites)return;
   maintenance=true;

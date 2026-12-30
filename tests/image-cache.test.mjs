@@ -31,6 +31,7 @@ test('缓存按容量淘汰、过期清理，并保留无关文件', async t => 
 
 test('响应式图片使用真实宽度，兼容竖图与小尺寸作品', () => {
   assert.equal(imageSources('/photo', {width: 1800, height: 3200}, 1200), '/photo?w=480 480w, /photo 675w');
+  assert.equal(imageSources('/photo', {width: 1800, height: 3200}, 2560), '/photo?w=480 480w, /photo?w=1600 900w, /photo?w=960 960w, /photo 1440w');
   assert.equal(imageSources('/photo', {width: 320, height: 200}, 1200), '/photo 320w');
-  assert.equal(imageSources('/photo', {width: 2800, height: 1800}, 2400), '/photo?w=480 480w, /photo?w=960 960w, /photo 2400w');
+  assert.equal(imageSources('/photo', {width: 2800, height: 1800}, 2400), '/photo?w=480 480w, /photo?w=960 960w, /photo?w=1600 1600w, /photo 2400w');
 });
