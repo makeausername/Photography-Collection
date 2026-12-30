@@ -21,7 +21,7 @@ function imagePanel(work,fields){
   if(image!==previous)image.src=work.preview;
   image.alt=work.title;
   frame.append(image);
-  if(fields.watermark==='on' && work.kind==='photo'){
+  if(['on','both'].includes(fields.watermark) && work.kind==='photo'){
     const stamp=el('span','proof-stamp',work.demo?'Watermark demo · KosmoYonder':'© KosmoYonder');
     stamp.dataset.at=fields.watermarkPosition;
     stamp.style.opacity=String(Math.min(85,Math.max(25,Number(fields.watermarkOpacity)||55))/100);
@@ -53,8 +53,8 @@ function draw(){
     }
   }else if(tab==='protection'){
     content.append(imagePanel(fallback,data),el('p','proof-intro',data.copyrightNotice),
-      el('small','proof-foot','长边 '+data.displayMax+' px · '+(data.imageGuard==='on'?'限制右键与拖拽':'允许右键与拖拽')));
-    note.textContent=data.watermark==='on'?'水印位置与透明度为示意，实际效果以保存后的展示图为准。':'当前未开启水印。';
+      el('small','proof-foot','长边 '+data.displayMax+' px · '+(data.imageGuard==='on'?'限制拖拽':'允许拖拽')));
+    note.textContent=({blind:'隐形水印写入展示图，画面上不显示文字。',both:'已选隐形水印和文字署名。这里仅示意署名位置。',on:'署名位置与透明度为示意，请保存后查看展示图。',off:'当前未开启水印。'})[data.watermark];
   }else{
     content.append(imagePanel(share,{...data,watermark:'off'}),brand,el('p','proof-subtitle',data.subtitle));
     note.textContent='展示分享封面选图和标题。实际卡片以保存后生成的图片为准。';
@@ -89,7 +89,7 @@ export function mountPreview(next){
     const key=e.target.name;
     if(key==='shareCoverWorkId')tab='share';
     else if(['bio','email','xiaohongshuUrl','vcgUrl','tuchongUrl'].includes(key))tab='about';
-    else if(['watermark','watermarkOpacity','watermarkPosition','displayMax','imageGuard','copyrightNotice'].includes(key))tab='protection';
+    else if(['watermark','watermarkOpacity','watermarkPosition','displayMax','imageGuard','touchGuard','contextGuard','copyrightNotice'].includes(key))tab='protection';
     else tab='site';
     draw();
   });

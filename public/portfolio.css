@@ -205,7 +205,7 @@
 @media(max-width:700px){.portfolio-page .site-header{flex-wrap:wrap;gap:13px;padding-top:18px;padding-bottom:13px}.portfolio-page .site-header .brand{font-size:24px;letter-spacing:.5px}.portfolio-page .site-header nav{flex:1 0 100%;justify-content:space-between;border-top:1px solid var(--line);padding-top:7px}.portfolio-page .about-section #about-name{font-size:34px}}
 @media(max-width:360px){.portfolio-page .about-section #about-name{font-size:31px}}
 
-.protect-images [data-artwork], .protect-images .panorama-player { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.protect-touch [data-artwork], .protect-touch .panorama-player, .protect-touch .photo-frame, .protect-touch .pano-card { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .protect-images [data-artwork] { -webkit-user-drag: none; }
 .viewer-protection { font-size: 12px; color: #babfb9; line-height: 1.8; }
 .viewer-protection a { margin-left: 14px; text-decoration: underline; text-underline-offset: 4px; }

@@ -1286,6 +1286,11 @@ test('前后台浏览器回归（临时库）',async t=>{
       try {
         await p.goto(base+'/works');
         await p.waitForSelector('.photo-open');
+        const guarded=await p.locator('.photo-card img').first().evaluate(img=>{
+          const menu=node=>node.dispatchEvent(new MouseEvent('contextmenu',{cancelable:true,bubbles:true}));
+          return [img.draggable,menu(img),menu(document.querySelector('.card-meta h3')),document.body.classList.contains('protect-touch')];
+        });
+        assert.deepEqual(guarded,[false,false,true,true]);
         assert.ok((await p.locator('.photo-card').first().boundingBox()).y<450);
         await p.goto(base+'/admin');
         await p.fill('#login-password',password);
@@ -1293,6 +1298,11 @@ test('前后台浏览器回归（临时库）',async t=>{
         await p.waitForSelector('#dashboard');
         if (width<1000) await checkHitArea(p,'.admin-header a:last-child');
         await panel(p,'settings');
+        assert.equal(await p.inputValue('[name=watermark]'),'blind');
+        await p.getByText('检测隐形水印',{exact:true}).click();
+        await p.setInputFiles('#check-mark',{name:'invalid.jpg',mimeType:'image/jpeg',buffer:Buffer.from('invalid')});
+        await p.waitForFunction(()=>document.querySelector('#mark-result').textContent.includes('有效'));
+        assert.equal(await p.textContent('#settings-dirty'),'设置已保存');
         await focusVisible(p,'[name=homeIntro]');
         const failSave=route=>route.fulfill({status:503,json:{error:'保存失败，请稍后重试。'}});
         await p.route('**/api/settings',failSave,{times:1});
