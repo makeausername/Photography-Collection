@@ -11,7 +11,7 @@ import {tileRecovery,tileStream} from '../public/panorama-stream.js';
 import {publicWork} from '../lib/library.mjs';
 
 const makeWork=width=>({id:'pano',width,height:width/2,kind:'panorama',image:'/uploads/w.webp',panoramaMode:'auto'});
-const settings=protectionSettings({});
+const settings=protectionSettings({watermark:'on'});
 test('失败切片有限退避，暂停、离开视野及切场景不补旧片，手动重试可重置次数',t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
   const life=new AbortController(),active=new Set(['a','b']);

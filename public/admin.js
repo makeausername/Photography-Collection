@@ -789,6 +789,21 @@ $('#batch-form').onsubmit=event=>{
   const payload={ids:[...selectedIds],changes,rows:Object.fromEntries(rowChanges),versions:batchVersions};
   return saveWorks(true,()=>api('/api/works/batch',json('PATCH',payload)));
 };
+$('#check-mark').onchange=async event=>{
+  const input=event.currentTarget,file=input.files[0],result=$('#mark-result');
+  if(!file)return;
+  input.value='';
+  if(file.size>20*1024*1024){result.textContent='请选择不超过 20 MB 的图片。';return;}
+  input.disabled=true;
+  result.textContent='正在比对…';
+  try{
+    const body=new FormData();
+    body.append('photo',file);
+    const {match}=await api('/api/admin/watermark/check',{method:'POST',body});
+    result.textContent=match?'可能来自《'+match.title+'》 · '+match.id+'。结果仅供核对。':'未找到可靠匹配。请尽量使用未经裁剪的展示图。';
+  }catch(error){result.textContent=error.message;}
+  finally{input.disabled=false;}
+};
 const settingsForm=$('#settings-form');
 let settingsSaving=false,settingsBase={},settingsVersion;
 const readSettings=()=>Object.fromEntries(new FormData(settingsForm));

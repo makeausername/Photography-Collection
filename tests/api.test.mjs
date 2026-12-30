@@ -351,11 +351,11 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
   });
   await t.test('展示图水印、源文件隔离、尺寸和设置生效', async () => {
     const settings = (await request('/api/admin/portfolio').then(r => r.json())).settings;
-    assert.equal(settings.watermark, 'on');
-    for (const patch of [{displayMax: 9000}, {watermark: 'bad'}, {watermarkOpacity: 0}, {watermarkPosition: 'top'}, {copyrightNotice: {}}]) {
+    assert.equal(settings.watermark, 'blind');
+    for (const patch of [{displayMax: 9000}, {watermark: 'bad'}, {touchGuard:'bad'}, {contextGuard:'bad'}, {watermarkOpacity: 0}, {watermarkPosition: 'top'}, {copyrightNotice: {}}]) {
       assert.equal((await request('/api/settings', 'PUT', {...settings, ...patch})).status, 400);
     }
-    const portrait = await sharp({create:{width:1800,height:3200,channels:3,background:'#456789'}}).jpeg().toBuffer();
+    const portrait = await sharp(path.join(root,'demo','moraine-lake.jpg')).resize(1800,3200).jpeg().toBuffer();
     const added = await request('/api/works','POST',form(portrait,'photo')).then(r=>r.json());
     const source = path.join(dir,'uploads',path.basename(added.image));
     const before = await readFile(source);
@@ -368,6 +368,15 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     assert.equal(response.status,200); assert.equal(response.headers.get('cache-control'),'private, no-store');
     const marked = Buffer.from(await response.arrayBuffer());
     const meta = await sharp(marked).metadata(); assert.equal(meta.height,2560); assert.ok(meta.width<2560);
+    const check=(bytes,authorized=true)=>{
+      const data=new FormData();
+      data.append('photo',new Blob([bytes]),'check.webp');
+      return rawRequest('/api/admin/watermark/check','POST',data,authorized);
+    };
+    assert.equal((await check(marked,false)).status,401);
+    assert.equal((await check(Buffer.from('<svg/>'))).status,400);
+    assert.deepEqual(await check(marked).then(r=>r.json()),{match:{id:added.id,title:added.title}});
+    assert.deepEqual(await check(before).then(r=>r.json()),{match:null});
     const revalidate = tag => fetch(base+visible.image+'?w=1600',{headers:{
       Accept:'image/webp','If-None-Match':tag,'Cache-Control':'max-age=0'
     }});
@@ -392,6 +401,16 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     await unmarked.arrayBuffer();
     const clean = Buffer.from(await request(visible.image,'GET',undefined,false).then(r=>r.arrayBuffer()));
     assert.notDeepEqual(marked,clean);
+    assert.deepEqual(await check(clean).then(r=>r.json()),{match:null});
+    for(const watermark of ['on','both']){
+      assert.equal((await request('/api/settings','PUT',{...settings,watermark,contextGuard:'off'})).status,200);
+      const changed=await request('/api/site').then(r=>r.json());
+      assert.equal(changed.settings.contextGuard,'off');
+      assert.equal(changed.settings.touchGuard,'on');
+      const picture=Buffer.from(await request(visible.image,'GET',undefined,false).then(r=>r.arrayBuffer()));
+      assert.notDeepEqual(picture,marked);
+      assert.equal((await check(picture).then(r=>r.json())).match?.id,watermark==='both'?added.id:undefined);
+    }
     assert.equal((await request('/api/settings','PUT',settings)).status,200);
     assert.deepEqual(Buffer.from(await request(visible.image+'?old=1','GET',undefined,false).then(r=>r.arrayBuffer())),marked);
     assert.deepEqual(await readFile(source),before);

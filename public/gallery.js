@@ -10,6 +10,14 @@ import { openShare } from './share.js';
 import { imageSources } from './image-sources.js';
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+const artwork='[data-artwork], .photo-frame, .pano-card, .panorama-player canvas';
+document.addEventListener('contextmenu',event=>{
+  if(document.body.classList.contains('protect-menu') && event.target.closest(artwork) &&
+    !event.target.closest('button, input, textarea, .card-meta, .pano-content h3'))event.preventDefault();
+},true);
+document.addEventListener('dragstart',event=>{
+  if(document.body.classList.contains('protect-images') && event.target.closest(artwork+', .photo-card'))event.preventDefault();
+},true);
 const page = document.body.dataset.page || 'home';
 let seriesId = document.body.dataset.seriesId || '';
 const browseKey=location.pathname+location.search;
@@ -189,6 +197,8 @@ async function init(){
   if (['works','panoramas','series'].includes(page)) {
     for (const nav of document.querySelectorAll('.page-links')) nav.hidden = true;
   }
+  document.body.classList.toggle('protect-menu',(portfolio.settings.contextGuard??portfolio.settings.imageGuard)==='on');
+  document.body.classList.toggle('protect-touch',(portfolio.settings.touchGuard??portfolio.settings.imageGuard)==='on');
   document.body.classList.toggle('protect-images',portfolio.settings.imageGuard==='on');
   for(const img of document.querySelectorAll('img[data-artwork]'))img.draggable=portfolio.settings.imageGuard!=='on';
   filterButtons();

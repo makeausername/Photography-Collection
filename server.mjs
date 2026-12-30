@@ -20,6 +20,7 @@ import { prepareWorkImages,uploadHash } from './lib/work-images.mjs';
 import { automaticBackups } from './lib/automatic-backup.mjs';
 import { pageShare, pageShareArtwork } from './lib/page-sharing.mjs';
 import express from 'express';
+import { identify } from './lib/blind-watermark.mjs';
 import multer from 'multer';
 import sharp from 'sharp';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
@@ -287,6 +288,24 @@ app.put('/api/series/:id', admin, (req, res) => {
   if(req.body.workOrder!==undefined) {try{workOrder=parseSeriesOrder(req.body.workOrder,db.works,current.id);}catch(error){return res.status(409).json({code:'MEMBERS_CHANGED',error:error.message});}}
   const updated = {...current, title, location:text(req.body.location,100), period:text(req.body.period,80), description:text(req.body.description,1500), status, coverWorkId,...(workOrder?{workOrder}:{})};
   save({...db,series:db.series.map(item=>item.id===current.id?updated:item)}); res.json(editable(updated));
+});
+// Only compare against this site's current editions. No object storage I/O.
+const checkUpload = multer({storage:multer.memoryStorage(),limits:{fileSize:20*1024*1024,files:1,fields:0}}).single('photo');
+let checkingMark=false;
+app.post('/api/admin/watermark/check',admin,async(req,res)=>{
+  if(checkingMark)return res.status(429).json({error:'正在检测另一张图片，请稍后再试。'});
+  checkingMark=true;
+  res.set('Cache-Control','no-store');
+  try{
+    await new Promise((resolve,reject)=>checkUpload(req,res,error=>error?reject(error):resolve()));
+    if(!req.file)throw Error('INVALID_IMAGE');
+    const works=db.works;
+    const match=await identify(req.file.buffer,works);
+    if(works!==db.works)return res.status(409).json({error:'作品有更新，请重新检测。'});
+    res.json({match});
+  }catch{
+    res.status(400).json({error:'请选择有效的单张 JPG、PNG 或 WebP。短边至少 128 像素，不超过 20 MB 和 4000 万像素。'});
+  }finally{checkingMark=false;}
 });
 app.get('/api/admin/portfolio', admin, (req, res) => {
   const {retiredUploadIds,...view}=db;
