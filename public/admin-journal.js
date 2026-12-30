@@ -72,7 +72,7 @@ function renderList(){
     b.dataset.state=state;
     return b;
   }));
-  if(!results.length)list.append(node('p',entries.length?'没有符合条件的随记。':'还没有随记。','field-help'));
+  if(!results.length)list.append(node('p',entries.length?'没找到符合条件的随记。':'还没有随记。','field-help'));
 }
 function previewDraft(){
   const data=draft(),modal=node('dialog',undefined,'draft-screen');
@@ -282,7 +282,7 @@ export function mountJournalEditor(next){
   }
   mounted=true;
   const panel=node('section',undefined,'admin-panel');panel.id='journal-panel';panel.hidden=true;
-  panel.innerHTML=`<div class="journal-admin-heading"><div><h2>随记</h2><p class="field-help">写旅途见闻，也写偶尔冒出来的想法。</p></div><button type="button" class="primary" id="journal-new">写一篇随记</button></div><div class="journal-filters"><input type="search" id="journal-search" placeholder="搜索标题、摘要或正文" aria-label="搜索随记"><select id="journal-filter" aria-label="随记状态"><option value="">全部状态</option><option>草稿</option><option>有修改待发布</option><option>已发布</option></select></div><div class="journal-admin-layout"><aside id="journal-admin-list" aria-label="我的随记"></aside><form id="journal-editor" hidden>
+  panel.innerHTML=`<div class="journal-admin-heading"><div><h2>随记</h2><p class="field-help">草稿会自动保存，发布后访客才能看到。</p></div><button type="button" class="primary" id="journal-new">写一篇随记</button></div><div class="journal-filters"><input type="search" id="journal-search" placeholder="搜索标题、摘要或正文" aria-label="搜索随记"><select id="journal-filter" aria-label="随记状态"><option value="">全部状态</option><option>草稿</option><option>有修改待发布</option><option>已发布</option></select></div><div class="journal-admin-layout"><aside id="journal-admin-list" aria-label="我的随记"></aside><form id="journal-editor" hidden>
     <div class="entry-info"><strong id="journal-state"></strong><small id="journal-date"></small><button type="button" class="quiet" id="journal-delete-empty" hidden>删除空白草稿</button><button type="button" class="secondary" id="layout-preview">排版预览</button></div>
     <details class="version-details"><summary>恢复草稿版本</summary><p class="field-help">可恢复当前公开版本，以及本次打开后台期间最近 12 个草稿版本。刷新后清空临时历史。</p>
     <div><select id="journal-history" aria-label="历史版本"></select><button type="button" class="secondary" id="journal-restore">恢复为草稿</button></div></details><label>标题<input name="title" maxlength="120" placeholder="给这篇随记起个名字"></label><label>摘要（选填）<textarea name="excerpt" maxlength="240" rows="2" placeholder="留空时，使用正文开头作为摘要"></textarea></label><details class="journal-options"><summary>封面与关联组图（选填）</summary><label>封面<select name="coverWorkId"></select></label><label>关联组图<select name="seriesId"></select></label><p class="field-help">照片直接引用作品库，不会重复占用存储空间。隐藏或移除的照片不对访客显示。</p></details><div id="journal-blocks"></div><div class="journal-add-blocks" aria-label="添加内容"></div><div class="journal-editor-actions"><p id="journal-save-status" role="status"></p><div><button type="button" class="secondary" id="journal-save" data-journal-action>保存草稿</button><a id="journal-preview" class="secondary" target="_blank" rel="noopener">预览草稿 ↗</a><button type="button" class="primary" id="journal-publish" data-journal-action>发布随记</button><button type="button" class="quiet" id="journal-unpublish" data-journal-action>撤下文章</button></div><p class="field-help">输入停顿后自动保存草稿。已发布的文章，点击“更新发布”才会对访客生效。</p></div></form></div>`;
@@ -314,7 +314,7 @@ export function mountJournalEditor(next){
     if(action==='publish'&&!confirm('确认发布当前内容？保存后访客即可看到这篇随记。'))return;
     save(action).catch(()=>{});
   };
-  $('#journal-preview').onclick=event=>{if(dirty||busy){event.preventDefault();tell('请等待草稿保存完成，再打开预览。');if(!busy)save().catch(()=>{});}};
+  $('#journal-preview').onclick=event=>{if(dirty||busy){event.preventDefault();tell('正在保存草稿，保存后再预览。');if(!busy)save().catch(()=>{});}};
 }
 
 let loading;

@@ -1,4 +1,5 @@
 import { acceptsEnquiries } from './contact.js';
+import { emptyCollection } from './collection-copy.js';
 import { readMedia, baseCache } from './panorama-stream.js';
 import { mountPanorama,preloadScenes,clearScenes } from './panorama.js';
 import { bindPhotoSwipe, bindPhotoPan } from './photo-gestures.js';
@@ -41,7 +42,10 @@ function renderCollection(kind, data, append = false, restore = false) {
     if (!restore) cards[0]?.focus({preventScroll:true});
   } else {
     target.replaceChildren(...cards);
-    if (!works.length) target.append(el('p','empty-state',total ? '这一页没有作品。' : '没有符合条件的作品。'));
+    if (!works.length) {
+      const filters = page === 'home' ? {} : { q: query, category: selected, location: place, year };
+      target.append(el('p','empty-state',emptyCollection(kind,total,filters)));
+    }
   }
   list.page = data.page;
   list.pages = data.pages;
@@ -122,8 +126,8 @@ async function loadList(kind, firstPage = 1, restoreTo = firstPage, append = fal
     }
     if (page === 'series') target.closest('section').hidden = false;
     // Server-rendered links already match the initial URL. Only clear stale results.
-    if (!initialRender || !target.querySelector('[data-work-id]')) {
-      target.replaceChildren(el('p','empty-state','正在加载作品…'));
+    if (!initialRender || !target.querySelector('[data-work-id],.empty-state')) {
+      target.replaceChildren(el('p','empty-state',kind === 'panorama' ? '正在加载全景…' : '正在加载照片…'));
     }
   }
   try {
@@ -136,7 +140,7 @@ async function loadList(kind, firstPage = 1, restoreTo = firstPage, append = fal
       clearTimeout(timeout);
       if (list.request !== request) return;
       if (list.page && data.total !== list.total) {
-        toast('作品数量有变化，已重新加载列表。');
+        toast('作品有更新，正在刷新列表…');
         return loadList(kind,list.firstPage);
       }
       renderCollection(kind, data, !!list.page, !append);
@@ -144,7 +148,7 @@ async function loadList(kind, firstPage = 1, restoreTo = firstPage, append = fal
   } catch {
     if (list.request !== request) return;
     if (list.page) {
-      toast('暂时无法加载，请再次点击加载更多。');
+      toast('没能加载更多作品，请再试一次。');
     } else {
       const retry = el('button','load-more','重新加载');
       retry.type='button';
@@ -152,7 +156,7 @@ async function loadList(kind, firstPage = 1, restoreTo = firstPage, append = fal
         await loadList(kind,firstPage,restoreTo);
         if (document.activeElement === document.body) target.querySelector('a,button')?.focus();
       };
-      target.replaceChildren(el('p','empty-state','暂时无法加载，请重试。'),retry);
+      target.replaceChildren(el('p','empty-state',kind === 'panorama' ? '全景列表加载失败。' : '照片加载失败。'),retry);
     }
   } finally {
     clearTimeout(timeout);
@@ -188,8 +192,24 @@ async function init(){
   document.body.classList.toggle('protect-images',portfolio.settings.imageGuard==='on');
   for(const img of document.querySelectorAll('img[data-artwork]'))img.draggable=portfolio.settings.imageGuard!=='on';
   filterButtons();
-  if(page==='series')$('#works-title').textContent='系列作品';
-  if($('#search-query')){$('#search-query').value=query;$('#clear-search').hidden=!query;$('#public-search').onsubmit=e=>{e.preventDefault();query=$('#search-query').value.trim();updateURL();loadLists();};$('#clear-search').onclick=()=>{$('#search-query').value=query='';updateURL();loadLists();};}
+
+  const search = $('#search-query');
+  if (search) {
+    search.value = query;
+    $('#clear-search').hidden = !query;
+    $('#public-search').onsubmit = event => {
+      event.preventDefault();
+      query = search.value.trim();
+      updateURL();
+      loadLists();
+    };
+    $('#clear-search').onclick = () => {
+      search.value = query = '';
+      updateURL();
+      search.focus({preventScroll:true});
+      loadLists();
+    };
+  }
   if(page==='home'){
     mountHero(portfolio.heroSlides || [], portfolio.settings, work => open(work, null, 'hero'));
     renderHome();
@@ -273,7 +293,7 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
       img.onload=()=>{if(ticket===viewerTicket){preview?.remove();sizePhoto();}};
       img.onerror=()=>{
         if(ticket!==viewerTicket || !viewer.open)return;
-        const retry=el('button','image-retry','图片加载失败，点击重试');
+        const retry=el('button','image-retry','图片加载失败，点此重试');
         retry.onclick=()=>{retry.remove();displayPhoto(image(work,false));};
         img.replaceWith(retry);
       };
@@ -503,7 +523,7 @@ viewer.addEventListener('close', () => {
   lastFocus?.focus({preventScroll:true});
 });
 $('#share-work').onclick=()=>{if(currentWork)openShare(currentWork);};
-init().catch(error=>toast(error.message));
+init().catch(()=>toast('页面没能完整加载，请刷新重试。'));
 
 async function mountBrowseFilters(){
   const search=$('#public-search');if(!search)return;

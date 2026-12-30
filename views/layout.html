@@ -14,7 +14,7 @@
   <script src="/gallery.js" type="module"></script>
 </head>
 <body class="portfolio-page {{pageClass}}" data-page="{{page}}" data-work-id="{{workId}}" data-series-id="{{seriesId}}">
-  <a class="skip-link" href="#main-content">跳到内容</a>
+  <a class="skip-link" href="#main-content">跳到正文</a>
   <header class="site-header" id="top">
     <a href="/" class="brand"><span class="brand-mark" aria-hidden="true"></span><span id="brand">{{siteName}}</span><span class="brand-sub" id="subtitle">{{subtitle}}</span></a>
     <nav aria-label="主导航"><a href="/works"{{worksCurrent}}>摄影作品</a><a href="/panoramas"{{panoramasCurrent}}>360° 全景</a>{{journalNav}}<a href="/about"{{aboutCurrent}}>关于</a></nav>
@@ -36,11 +36,11 @@
       <div class="share-layout">
         <div class="share-preview"><p id="share-image-label"></p><img id="share-card" width="1200" height="630" alt="作品链接封面"><img id="share-poster" width="1080" height="1440" alt="作品分享图片" hidden></div>
         <div class="share-options">
-          <section id="share-wechat"><p id="wechat-help"></p><button id="system-share" class="share-primary" hidden>选择应用分享</button><button id="wechat-menu" class="share-primary" hidden>如何转发</button><button id="copy-share-link" class="share-primary">复制链接到微信</button><details class="share-link-details"><summary>查看链接</summary><input id="share-link" aria-label="作品链接" readonly></details><details id="share-qr-details"><summary>用手机微信打开</summary><div class="share-qr-row"><img id="share-qr" alt="作品二维码"><p>用手机微信扫描二维码。</p></div></details></section>
-          <section id="share-xhs" hidden><p>保存图片，在小红书发布笔记。</p><textarea id="share-caption" aria-label="分享配文" rows="4" readonly></textarea><button id="copy-share-caption" class="share-primary">复制配文</button></section>
+          <section id="share-wechat"><p id="wechat-help"></p><button id="system-share" class="share-primary" hidden>选择应用分享</button><button id="wechat-menu" class="share-primary" hidden>如何转发</button><button id="copy-share-link" class="share-primary">复制链接</button><details class="share-link-details"><summary>查看链接</summary><input id="share-link" aria-label="分享链接" readonly></details><details id="share-qr-details"><summary>微信扫码打开</summary><div class="share-qr-row"><img id="share-qr" alt="分享二维码"><p>打开微信，扫一扫。</p></div></details></section>
+          <section id="share-xhs" hidden><p>先保存图片，再到小红书发笔记。</p><textarea id="share-caption" aria-label="分享配文" rows="4" readonly></textarea><button id="copy-share-caption" class="share-primary">复制配文</button></section>
           <a id="save-poster" class="share-save" download="KosmoYonder-share.jpg">保存图片</a>
         </div>
-      </div><p id="share-local" class="share-local" hidden>当前链接仅在本机可用。</p>
+      </div><p id="share-local" class="share-local" hidden>这个链接只能在本机打开。</p>
     </div>
   </dialog>
   <div id="toast" role="status" class="toast" hidden></div>

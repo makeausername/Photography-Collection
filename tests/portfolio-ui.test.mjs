@@ -16,6 +16,29 @@ import { parseProtection } from '../lib/image-protection.mjs';
 import { viewAngles,warmPanoramas } from '../lib/panorama-tiles.mjs';
 import { renderPublicPage } from '../lib/public-pages.mjs';
 
+test('首屏分别说明空图库、无匹配结果和越界页，排除排序参数和隐藏作品',()=>{
+  const db={settings:{},works:[{id:'a',title:'山',kind:'photo',location:'鲁山'},
+    {id:'b',title:'不公开',kind:'panorama',status:'draft'}],series:[]};
+  const render=(page,query)=>renderPublicPage(page,db.settings,null,null,{db,query});
+  assert.match(render('panoramas',{sort:'latest'}),/还没有全景。/);
+  assert.match(render('panoramas',{q:'海'}),/没找到相关全景/);
+  assert.match(render('works',{q:'海'}),/没找到相关照片/);
+  assert.match(render('works',{location:'其他地点'}),/没有符合条件的照片/);
+  assert.match(render('works',{page:2}),/这一页没有作品/);
+  assert.doesNotMatch(render('home',{q:'海'}),/换个关键词|不公开/);
+});
+
+test('系列首屏的标题、作品名和作者简介无需脚本改写',()=>{
+  const series={id:'trip',title:'冬日',status:'published'};
+  const db={settings:{bio:'我只拍山。'},series:[series],works:[
+    {id:'x',kind:'photo',title:'山 $& <日落>',seriesId:'trip'}]};
+  const html=renderPublicPage('series',db.settings,null,null,{db,series,query:{series:'trip'}});
+  assert.match(html,/<h2 id="works-title">系列作品<\/h2>/);
+  assert.match(html,/山 \$&amp; &lt;日落&gt;/);
+  assert.equal(html.match(/id="public-search"/g)?.length,1);
+  assert.match(renderPublicPage('about',db.settings,null,null,{db}),/我只拍山。/);
+});
+
 test('大图库自动轮播与精选错开，手工选择优先，分页不丢作品',()=>{
   const works=Array.from({length:32},(_,n)=>({id:String(n),kind:'photo',location:'地点'+Math.floor(n/4),category:'风光'}));
   const db={works,settings:{}};

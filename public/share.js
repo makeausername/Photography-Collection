@@ -7,11 +7,12 @@ export async function openShare(work) {track('share',work.id);return openShareEn
 async function openShareEndpoint(endpoint,heading) {
   $('#share-heading').textContent=heading;
   returnFocus=document.activeElement; const ticket=++loadId;
-  $('#share-status').textContent='正在加载…'; $('#share-content').hidden=true;
+  $('#share-title').textContent='';
+  $('#share-status').textContent='正在准备分享…'; $('#share-content').hidden=true;
   $('#share-dialog').showModal();
   try {
     const response=await fetch(endpoint);
-    if(!response.ok) throw Error('作品暂时无法分享，请稍后再试。');
+    if(!response.ok) throw Error();
     const info=await response.json(); if(ticket!==loadId || !$('#share-dialog').open)return;
     current=info; $('#system-share').disabled=false;
     $('#share-link').value=info.url; $('#share-caption').value=info.caption;
@@ -23,7 +24,7 @@ async function openShareEndpoint(endpoint,heading) {
     $('#save-poster').href=info.poster;
     $('#share-content').hidden=false;
     choose('wechat');
-  } catch(error) {if(ticket===loadId)$('#share-status').textContent=error.message;}
+  } catch {if(ticket===loadId)$('#share-status').textContent='暂时无法分享，请稍后再试。';}
 }
 function choose(platform) {
   $('#share-status').textContent='';
@@ -39,7 +40,7 @@ function choose(platform) {
   $('#wechat-menu').textContent=atWork?'如何转发':'打开页面转发';
   $('#wechat-help').textContent=env.wechat
     ? atWork?'点右上角「···」，选择发送给朋友或朋友圈。':'先打开页面，再从右上角「···」转发。'
-    : env.native?'选择微信发送；没有微信选项时，可复制链接。':'复制链接后，粘贴到微信聊天中发送。';
+    : env.native?'选择微信分享。找不到微信时，可以复制链接。':'复制链接，粘贴到微信里发送。';
 }
 async function copy(value, fallback, message='已复制') {
   try { await navigator.clipboard.writeText(value); $('#share-status').textContent=message; }
@@ -61,10 +62,10 @@ $('#wechat-menu').onclick=()=>{
   } else $('#share-status').textContent='点微信右上角「···」，选择发送给朋友或朋友圈。';
 };
 for(const button of document.querySelectorAll('[data-share-platform]'))button.onclick=()=>choose(button.dataset.sharePlatform);
-$('#copy-share-link').onclick=()=>copy(current.url,'#share-link','已复制，切到微信粘贴发送。');
+$('#copy-share-link').onclick=()=>copy(current.url,'#share-link','链接已复制，去微信粘贴即可。');
 $('#copy-share-caption').onclick=()=>copy(current.caption,'#share-caption','配文已复制');
 $('#close-share').onclick=()=>$('#share-dialog').close();
 $('#share-dialog').addEventListener('close',()=>{loadId++;returnFocus?.focus();});
-for(const id of ['share-poster','share-card'])$('#'+id).onerror=()=>{$('#share-status').textContent='图片加载失败，请重新打开。';};
+for(const id of ['share-poster','share-card'])$('#'+id).onerror=()=>{$('#share-status').textContent='分享图加载失败，请重新打开分享窗口。';};
 
 for(const button of document.querySelectorAll('[data-page-share]'))button.onclick=()=>{const series=button.dataset.pageShare==='series'?document.body.dataset.seriesId:'';openShareEndpoint('/api/page-share'+(series?'?series='+encodeURIComponent(series):''),series?'分享系列':'分享网站');};

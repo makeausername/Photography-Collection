@@ -978,6 +978,44 @@ test('前后台浏览器回归（临时库）',async t=>{
     assert.ok(await first.evaluate(el=>el.isConnected));
     await p.close();
   });
+  await t.test('窄屏搜索无结果时保留筛选，清除后焦点回到搜索框',async()=>{
+    const p=await page(320,720);
+    try {
+      for(const [path,container,kind] of [['works','#gallery','照片'],['panoramas','#pano-gallery','全景']]){
+        await p.goto(base+'/'+path+'?q=missing&year=2025');
+        await p.waitForSelector('#clear-search:visible');
+        await p.waitForSelector(container+':not([aria-busy]) .empty-state');
+        assert.match(await p.innerText(container),new RegExp('没找到相关'+kind));
+        assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+        await checkHitArea(p,'#clear-search');
+        await p.click('#clear-search');
+        await p.waitForSelector(container+' [data-work-id]');
+        assert.equal(await p.evaluate(()=>document.activeElement.id),'search-query');
+        assert.equal(new URL(p.url()).search,'?year=2025');
+      }
+    } finally { await p.close(); }
+  });
+  await t.test('分享请求失败时不残留上次作品标题，重新打开可以恢复',async()=>{
+    const p=await page(390,844);
+    try {
+      await p.goto(base+'/works');
+      await p.waitForSelector('#load-more:enabled');
+      await p.locator('.photo-card').first().click();
+      await p.click('#share-work');
+      await p.waitForSelector('#share-content:visible');
+      assert.ok(await p.innerText('#share-title'));
+      await p.click('#close-share');
+      await p.route('**/api/share/*',route=>route.abort(),{times:1});
+      await p.click('#share-work');
+      await p.waitForSelector('#share-status:has-text("暂时无法分享")');
+      assert.equal(await p.textContent('#share-title'),'');
+      assert.ok(await p.isHidden('#share-content'));
+      await p.click('#close-share');
+      await p.click('#share-work');
+      await p.waitForSelector('#share-content:visible');
+      assert.ok(await p.innerText('#share-title'));
+    } finally { await p.close(); }
+  });
   await t.test('减少动态效果时停止轮播，分享和大图依次关闭',async()=>{
     const p=await page(390,844);
     await p.emulateMedia({reducedMotion:'reduce'});
