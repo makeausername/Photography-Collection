@@ -9,6 +9,7 @@ import sharp from 'sharp';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { libraryPage,siteData } from '../lib/library.mjs';
+import { profileAppLink } from '../public/contact.js';
 import { categoryFields,categoryOptions } from '../public/categories.js';
 import { prepareUpload } from '../public/admin-metadata.js';
 import { similar } from '../public/admin-rows.js';
@@ -243,10 +244,27 @@ test('关于页只显示一次邮箱与小红书，作品咨询能定位邮箱�
   const settings={email:'photo+art@example.com',xiaohongshuUrl:'https://www.xiaohongshu.com/user/profile/example'};
   const about=renderPublicPage('about',settings);
   assert.equal(about.match(/href="mailto:/g)?.length,1);
-  assert.match(about,/id="licensing-email" href="mailto:photo\+art@example.com">photo\+art@example.com/);
+  assert.match(about,/id="licensing-email" href="mailto:photo\+art@example.com"><span>photo\+art@example.com<\/span>/);
+  assert.match(about,/id="copy-email" aria-label="复制邮箱地址"/);
+  assert.doesNotMatch(renderPublicPage('about',{}),/id="copy-email"/);
   assert.equal(about.match(/小红书 ↗/g)?.length,1);
   assert.ok(about.includes(`href="${settings.xiaohongshuUrl}" target="_blank" rel="noopener noreferrer"`));
   assert.doesNotMatch(about.match(/<section id="contacts"[\s\S]*?<\/section>/)[0],/微信|视觉中国|图虫/);
   assert.match(renderPublicPage('home',settings),/联系邮箱 ↗[\s\S]*小红书 ↗/);
   assert.doesNotMatch(renderPublicPage('about',{wechat:'摄影'}),/mailto:|欢迎来信/);
+});
+
+test('小红书仅唤起本站配置的官方主页，安卓 Chrome 附网页回退地址',()=>{
+  const id='0123456789abcdef01234567';
+  const href='https://www.xiaohongshu.com/user/profile/'+id;
+  assert.equal(profileAppLink(href,'iPhone Safari'),'xhsdiscover://user/'+id);
+  assert.equal(profileAppLink(href+'/?source=web','Android MiuiBrowser Chrome/108'),'xhsdiscover://user/'+id);
+  assert.equal(profileAppLink(href,'Android Chrome/131 Mobile'),
+    'intent://user/'+id+'#Intent;scheme=xhsdiscover;package=com.xingin.xhs;S.browser_fallback_url='+encodeURIComponent(href)+';end');
+  for (const ua of ['Windows Chrome/135','iPhone MicroMessenger','Android; wv) Chrome/131','iPad QQ/8','iPhone XiaoHongShu']) {
+    assert.equal(profileAppLink(href,ua),undefined);
+  }
+  for (const url of [href+'/note',href+'xyz',href.replace('.com','.com.example.org'),href.replace('https:','http:')]) {
+    assert.equal(profileAppLink(url,'iPhone'),undefined);
+  }
 });

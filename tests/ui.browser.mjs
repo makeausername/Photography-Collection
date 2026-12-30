@@ -33,7 +33,9 @@ async function fixture(dir) {
   works[8].hotspotYaw=0;works[8].hotspotPitch=0;
   const repo=openPortfolio(dir);
   try {
-    repo.save({...repo.load(),works,series:[{id:'travel',title:'川西',description:'',status:'published'}]});
+    const db=repo.load();
+    const settings={...db.settings,email:'photos+art@example.com',xiaohongshuUrl:'https://www.xiaohongshu.com/user/profile/0123456789abcdef01234567'};
+    repo.save({...db,settings,works,series:[{id:'travel',title:'川西',description:'',status:'published'}]});
   } finally { repo.close(); }
 }
 
@@ -97,6 +99,33 @@ test('前后台浏览器回归（临时库）',async t=>{
     p.on('pageerror',error=>errors.push(error.message));
     return p;
   }
+  await t.test('邮箱复制和写信各自独立，剪贴板不可用时选中地址',async()=>{
+    const p=await page(320,568);
+    try {
+      await p.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{
+        writeText:async value=>{window.copied=value;}
+      }}));
+      await p.goto(base+'/works');
+      const work=await p.locator('.photo-card').first().getAttribute('href');
+      await p.goto(base+'/about?work='+work.split('/').pop()+'#contacts');
+      await p.waitForSelector('#licensing-email[href*="subject="]');
+      const mail=await p.getAttribute('#licensing-email','href');
+      for(const width of [320,375,390,430,1440]){
+        await p.setViewportSize({width,height:700});
+        for(const selector of ['#licensing-email','#copy-email','[data-xhs-profile]'])await checkHitArea(p,selector);
+        assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+      await p.setViewportSize({width:320,height:568});
+      await p.tap('#copy-email');
+      await p.waitForSelector('#toast:has-text("邮箱地址已复制")');
+      assert.equal(await p.evaluate(()=>window.copied),'photos+art@example.com');
+      assert.equal(await p.getAttribute('#licensing-email','href'),mail);
+      await p.evaluate(()=>{navigator.clipboard.writeText=async()=>{throw new Error('denied')};});
+      await p.locator('#copy-email').press('Enter');
+      await p.waitForSelector('#toast:has-text("请手动复制邮箱地址")');
+      assert.equal(await p.evaluate(()=>getSelection().toString()),'photos+art@example.com');
+    } finally { await p.close(); }
+  });
   await t.test('手机看图与方形分享封面：触区、间隔、焦点、横屏和按需加载', async()=>{
     const p=await page(402,874);
     try {

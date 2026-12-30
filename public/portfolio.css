@@ -104,6 +104,17 @@
 .contact-section > p { text-wrap: balance; overflow-wrap: anywhere; }
 .portfolio-page .contacts:empty { display: none; }
 .portfolio-page .contacts a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; border-color: #9aa28e; }
+.contact-email { display: inline-flex; align-items: center; gap: 8px; }
+#licensing-email { min-width: 0; }
+#licensing-email > span:first-child { min-width: 0; user-select: text; }
+#copy-email { flex: none; width: 44px; height: 44px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; touch-action: manipulation; }
+#copy-email svg { display: block; margin: auto; }
+#copy-email:disabled { visibility: hidden; }
+#copy-email:active { opacity: .6; }
+@media (max-width: 374px) {
+  #licensing-email { font-size: 13px; }
+  #licensing-email [aria-hidden] { display: none; }
+}
 .about-copy .text-link { margin-top: 35px; font-size: 12px; padding-bottom: 9px; border-bottom: 1px solid #adb39f; min-width: 130px; justify-content: space-between; }
 .portfolio-page .about-preview { padding: 48px 0 42px; background: var(--paper); }
 .about-preview-inner { display: flex; justify-content: space-between; align-items: center; gap: 32px; }
