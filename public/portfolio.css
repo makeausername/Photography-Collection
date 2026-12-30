@@ -100,9 +100,10 @@
 .about-copy { padding: 6px 0; min-width: 0; }
 .about-rule { display: block; width: 32px; height: 2px; background: #69745b; margin-bottom: 22px; }
 .about-copy > p { margin: 0; font-size: 14px; line-height: 2.2; white-space: pre-line; color: #5e6659; overflow-wrap: anywhere; }
-.portfolio-page .contacts { margin: 24px 0 0; gap: 14px 24px; font-size: 13px; }
+.portfolio-page .contact-section .contacts { margin: 14px 0 0; gap: 10px clamp(12px, 5vw, 28px); font-size: 14px; }
+.contact-section > p { text-wrap: balance; overflow-wrap: anywhere; }
 .portfolio-page .contacts:empty { display: none; }
-.portfolio-page .contacts a { border-color: #9aa28e; }
+.portfolio-page .contacts a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; border-color: #9aa28e; }
 .about-copy .text-link { margin-top: 35px; font-size: 12px; padding-bottom: 9px; border-bottom: 1px solid #adb39f; min-width: 130px; justify-content: space-between; }
 .portfolio-page .about-preview { padding: 48px 0 42px; background: var(--paper); }
 .about-preview-inner { display: flex; justify-content: space-between; align-items: center; gap: 32px; }
@@ -114,8 +115,11 @@
 .portfolio-page .site-footer { display: block; max-width: none; width: 100%; padding: 0 0 22px; background: var(--paper); border: 0; font-size: 12px; letter-spacing: .3px; }
 .footer-main { display: flex; justify-content: space-between; align-items: center; gap: 20px 32px; padding: 23px 0 16px; border-top: 1px solid var(--line); }
 .footer-copyright { margin: 0; flex-shrink: 0; }
-.footer-links { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 24px; min-width: 0; }
-.footer-links a { display: inline-flex; align-items: center; min-height: 40px; }
+.footer-links { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 24px; min-width: 0; }
+.footer-links a { display: inline-flex; align-items: center; min-height: 44px; }
+@media (max-width: 374px) {
+  .footer-links:has(> :nth-child(4)) { display: grid; grid-template-columns: repeat(2, max-content); justify-items: start; }
+}
 .footer-wechat { overflow-wrap: anywhere; min-width: 0; }
 .site-footer a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 4px; }
 .footer-filing { display: flex; justify-content: center; flex-wrap: wrap; align-items: center; gap: 4px 24px; text-align: center; font-size: 12px; color: #62665e; }
@@ -184,7 +188,7 @@
   .about-preview h2 { font-size: 30px; }
   .about-intro { font-size: 13px; }
   .footer-main { flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 20px; }
-  .footer-links { justify-content: flex-start; gap: 4px 20px; }
+  .footer-links { justify-content: flex-start; gap: 8px 20px; }
   .footer-filing { flex-direction: column; gap: 2px; }
 }
 @media (max-width: 360px) {
