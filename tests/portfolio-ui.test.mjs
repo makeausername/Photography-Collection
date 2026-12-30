@@ -238,3 +238,15 @@ test('六面缓存限三幅，版本变化、撤回、异常包与退出均不�
   cache.clear();
   assert.notEqual(await get('b'),b);
 });
+
+test('关于页只显示一次邮箱与小红书，作品咨询能定位邮箱，其他页面保留页脚联系入口',()=>{
+  const settings={email:'photo+art@example.com',xiaohongshuUrl:'https://www.xiaohongshu.com/user/profile/example'};
+  const about=renderPublicPage('about',settings);
+  assert.equal(about.match(/href="mailto:/g)?.length,1);
+  assert.match(about,/id="licensing-email" href="mailto:photo\+art@example.com">photo\+art@example.com/);
+  assert.equal(about.match(/小红书 ↗/g)?.length,1);
+  assert.ok(about.includes(`href="${settings.xiaohongshuUrl}" target="_blank" rel="noopener noreferrer"`));
+  assert.doesNotMatch(about.match(/<section id="contacts"[\s\S]*?<\/section>/)[0],/微信|视觉中国|图虫/);
+  assert.match(renderPublicPage('home',settings),/联系邮箱 ↗[\s\S]*小红书 ↗/);
+  assert.doesNotMatch(renderPublicPage('about',{wechat:'摄影'}),/mailto:|欢迎来信/);
+});
