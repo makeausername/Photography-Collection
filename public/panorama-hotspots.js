@@ -24,14 +24,16 @@ export function checkPoints(points){
 
 // Preserve the projected horizontal direction. Prefer the nearest free row
 // rather than displacing a label across a different destination.
-export function layoutHotspots(points,width,height,preview=false,previous=[],obstacles=[],now=0){
+export function layoutHotspots(points,width,height,preview=false,previous=[],obstacles=[],now=0,gyro=false){
   const gap=6,placed=[];
   const margin=preview?4:Math.min(70,Math.max(4,(height-100)/2));
   const clamp=(x,min,max)=>Math.max(min,Math.min(x,max));
   let crowded=false;
   for(const p of points){
     const last=previous?.[placed.length];
-    const edge=last?18:0;
+    // Entering fullscreen invalidates the old coordinates. During sensor
+    // motion keep the same edge tolerance on the very first resized frame.
+    const edge=gyro?(last?32:20):last?18:0;
     if(!p||p.x< -edge||p.y< -edge||p.x>width+edge||p.y>height+edge){placed.push(null);continue;}
     const w=p.width,h=p.height;
     const x=clamp(p.x-w/2,gap,width-gap-w);
@@ -183,11 +185,11 @@ export function hotspotLayer(parent,signal,navigate,onCrowded){
   }
   function draw(){
     if(!previous||pressed||signal.aborted)return;
-    const {positions,width,height}=previous;
+    const {positions,width,height,gyro}=previous;
     if(!boxes.length)boxes=labels.map(el=>({width:el.offsetWidth,height:el.offsetHeight}));
     const points=positions.map((p,i)=>p&&{x:p.x,y:p.y,...boxes[i]});
     const now=performance.now();
-    const {crowded,placed}=layoutHotspots(points,width,height,!navigate,rows,obstacles,now);
+    const {crowded,placed}=layoutHotspots(points,width,height,!navigate,rows,obstacles,now,gyro);
     rows=placed;
     const next=placed?.reduce((t,row)=>row?.releaseAt&&(!t||row.releaseAt<t)?row.releaseAt:t,0)||0;
     if(next!==releaseAt){
@@ -212,8 +214,8 @@ export function hotspotLayer(parent,signal,navigate,onCrowded){
     });
   }
   picker.onblur=draw;
-  return {set,place(positions,{width,height}){
+  return {set,place(positions,{width,height},gyro=false){
     if(previous&&(width!==previous.width||height!==previous.height))rows=null;
-    previous={positions,width,height};draw();
+    previous={positions,width,height,gyro};draw();
   }};
 }

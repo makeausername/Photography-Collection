@@ -97,6 +97,43 @@ test('前后台浏览器回归（临时库）',async t=>{
     p.on('pageerror',error=>errors.push(error.message));
     return p;
   }
+  await t.test('手机小行星开场、巡游、触摸接管、重播和减少动态效果',async()=>{
+    const p=await page(390,844,2);
+    try{
+      await p.addInitScript(()=>{
+        Object.defineProperty(navigator,'hardwareConcurrency',{value:8});
+        Object.defineProperty(navigator,'deviceMemory',{value:8});
+        Object.defineProperty(navigator,'connection',{value:undefined});
+      });
+      const open=async()=>{
+        await p.goto(base+'/panoramas');
+        await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+        await p.locator('.pano-card').first().tap();
+        await p.waitForSelector('.panorama-player[data-engine=sphere]');
+      };
+      await open();
+      await p.waitForSelector('[data-motion=intro]');
+      assert.equal(await p.locator('.panorama-player canvas').count(),1);
+      await p.waitForSelector('[data-motion=tour]',{timeout:15000});
+      await p.tap('.panorama-player',{position:{x:90,y:80}});
+      await p.waitForSelector('[data-motion=idle]');
+      await open();
+      await p.waitForSelector('[data-motion=idle]');
+      await p.tap('[aria-label=全景选项]');
+      await p.getByRole('button',{name:'小行星',exact:true}).tap();
+      await p.waitForSelector('[data-motion=planet]');
+      await p.getByRole('button',{name:'普通视角',exact:true}).tap();
+      await p.getByRole('button',{name:'重播开场'}).tap();
+      await p.waitForSelector('[data-motion=intro]');
+      await p.tap('.pano-stop');
+      await p.waitForSelector('[data-motion=idle]');
+      await p.emulateMedia({reducedMotion:'reduce'});
+      await p.evaluate(()=>sessionStorage.clear());
+      await open();
+      await p.waitForSelector('[data-motion=idle]');
+      assert.equal(await p.locator('[data-planet]').count(),0);
+    }finally{await p.close();}
+  });
   await t.test('真实分级全景等待首帧，窗口全屏回退、退出、缺图重试和普通模式',async()=>{
     const p=await page(390,844);
     await p.addInitScript(()=>{Element.prototype.requestFullscreen=()=>Promise.reject(Error('unsupported'));});
@@ -1143,6 +1180,18 @@ test('前后台浏览器回归（临时库）',async t=>{
     await p.click('#angle-preview');
     await p.waitForSelector('#angle-apply');
     await p.waitForSelector('#angle-canvas[data-engine=sphere]');
+    await p.click('#tour-add');
+    await p.click('#tour-add');
+    await p.locator('#tour-list input').first().fill('35');
+    await p.getByRole('button',{name:'上移 · 镜头 2'}).click();
+    await p.getByRole('button',{name:'移除 · 镜头 1'}).click();
+    await p.getByRole('button',{name:'定位 · 镜头 1'}).click();
+    await p.click('#tour-play');
+    await p.waitForSelector('#angle-canvas[data-motion=tour]');
+    await p.click('#tour-play');
+    await p.waitForSelector('#angle-canvas[data-motion=idle]');
+    await p.click('#angle-preview');
+    await p.waitForSelector('#angle-canvas[data-engine=sphere]');
     await p.click('#add-hotspot');
     await p.click('#extra-hotspots .secondary');
     assert.equal(await p.locator('#extra-hotspots input').first().inputValue(),'45');
@@ -1186,6 +1235,7 @@ test('前后台浏览器回归（临时库）',async t=>{
     assert.equal(data.works[0].yaw,45);
     const cfg=await p.evaluate(async id=>(await fetch('/api/panorama/'+id)).json(),data.works[0].id);
     assert.ok(cfg.hotspots.some(point=>point.yaw===45));
+    assert.equal(cfg.tour[0].yaw,35);
     assert.equal('extraHotspots' in data.works[0],false);
     assert.equal(data.works[1].location,'青海');
     await p.close();

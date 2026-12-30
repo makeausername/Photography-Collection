@@ -74,6 +74,13 @@
 <div class="angle-fields"><label>水平角 °<input type="number" name="yaw" min="-180" max="180" step="any" required></label>
 <label>俯仰角 °<input type="number" name="pitch" min="-90" max="90" step="any" required></label>
 <label>视野 °<input type="number" name="hfov" min="40" max="120" step="any" required></label></div>
+<section id="tour-editor" aria-labelledby="tour-heading">
+<input type="hidden" name="tour" value="[]">
+<h3 id="tour-heading">巡游路线</h3>
+<p class="field-help">拖动预览取景，记录每个镜头。用时指从上一处移到这里的秒数。</p>
+<div class="tour-actions"><button type="button" class="secondary" id="tour-add">记录当前视角</button><button type="button" class="quiet" id="tour-play">试播路线</button></div>
+<p class="field-help" role="status" id="tour-note"></p>
+<ol id="tour-list"></ol></section>
 <label>漫游热点 · 点击后前往<select name="hotspotTarget"><option value="">不添加热点</option></select></label>
 <div class="angle-fields" id="hotspot-fields" hidden>
 <label>热点水平角 °<input type="number" name="hotspotYaw" min="-180" max="180" step="any" value="0"></label>

@@ -20,6 +20,31 @@ document.addEventListener('dragstart',event=>{
 },true);
 const page = document.body.dataset.page || 'home';
 let seriesId = document.body.dataset.seriesId || '';
+// Hold only offscreen images. A scroll or a restored URL takes priority over the cover.
+const cover=$('#hero-image img');
+const reveal=img=>{
+  if(!img.dataset.src)return;
+  img.srcset=img.dataset.srcset;img.src=img.dataset.src;
+  delete img.dataset.src;delete img.dataset.srcset;
+};
+const nearby='IntersectionObserver' in window?new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries)if(isIntersecting){
+    reveal(target);nearby.unobserve(target);
+  }
+},{rootMargin:'240px 0px'}):null;
+function observeCard(img){
+  if(!nearby)return reveal(img);
+  nearby.observe(img);
+}
+const activate=()=>{
+  document.querySelectorAll('img[data-src]').forEach(observeCard);
+  removeEventListener('scroll',activate);
+};
+if(cover&&!cover.complete&&!scrollY){
+  addEventListener('scroll',activate,{once:true,passive:true});
+  cover.decode().catch(()=>{}).then(activate);
+  setTimeout(activate,5000);
+}else activate();
 const browseKey=location.pathname+location.search;
 const returning=performance.getEntriesByType('navigation')[0]?.type==='back_forward';
 const savedBrowse=returning?loadBrowseState(browseKey):null;
@@ -36,20 +61,46 @@ let viewerScope, viewerRequest;
 async function fetchJSON(url) { const response = await fetch(url); if (!response.ok) throw Error('暂时无法加载，请重试。'); return response.json(); }
 function toast(message) { const notice = $('#toast'); (document.fullscreenElement || ($('#viewer-dialog').open ? $('#viewer-dialog') : document.body)).append(notice); notice.textContent = message; notice.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => notice.hidden = true, 3500); }
 function params(kind, number) { const p = new URLSearchParams(); if(kind)p.set('kind',kind);if(number)p.set('page',number);if(selected)p.set('category',selected);if(query)p.set('q',query);if(seriesId)p.set('series',seriesId);if(place)p.set('location',place);if(year)p.set('year',year);if(sort)p.set('sort',sort);return p; }
-function image(work, preview = true) { const img = el('img'); img.src = preview ? work.preview : work.image; if(preview || work.kind === 'photo'){img.srcset = imageSources(img.getAttribute('src'),work,preview?1200:portfolio.settings.displayMax);img.sizes=preview&&work.kind!=='panorama'?'(max-width:700px) 90vw,30vw':'100vw';} if(work.width && work.height){img.width=work.width;img.height=work.height;}img.alt=work.title;img.loading='lazy';img.decoding='async';img.dataset.artwork='';img.draggable=portfolio.settings.imageGuard!=='on';return img; }
+function image(work, preview = true, defer=false) {
+  const img=el('img'),src=preview?work.preview:work.image;
+  img.loading=preview?'lazy':'eager';img.decoding='async';
+  img.alt=work.title;img.dataset.artwork='';img.draggable=portfolio.settings.imageGuard!=='on';
+  if(work.width&&work.height){img.width=work.width;img.height=work.height;}
+  img.sizes=preview&&work.kind!=='panorama'?'(max-width:700px) 90vw,30vw':'100vw';
+  img.dataset.srcset=preview||work.kind==='photo'?imageSources(src,work,preview?1200:portfolio.settings.displayMax):'';
+  img.dataset.src=src;
+  if(defer)observeCard(img);else reveal(img);
+  return img;
+}
 function workLink(work, cls) { const a=el('a',cls);a.href='/work/'+encodeURIComponent(work.id);a.dataset.workId=work.id;a.setAttribute('aria-label',(work.kind==='photo'?'查看作品：':'进入360度全景：')+work.title);a.onclick=e=>{if(e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();open(work);};return a; }
-function photoCard(work) { const a=workLink(work,'photo-card'), frame=el('div','photo-frame'), meta=el('div','card-meta');frame.append(image(work),el('span','photo-open','↗'));meta.append(el('h3','',work.title),el('p','',[work.location,work.year].filter(Boolean).join(' / ')));a.append(frame,meta);return a; }
-function panoCard(work) { const a=workLink(work,'pano-card'), content=el('div','pano-content'), copy=el('div');copy.append(el('p','','360° 全景'),el('h3','',work.title),el('p','',work.location));content.append(copy,el('span','pano-enter','进入全景 ↗'));a.append(image(work),content);return a; }
+function photoCard(work) { const a=workLink(work,'photo-card'), frame=el('div','photo-frame'), meta=el('div','card-meta');frame.append(image(work,true,true),el('span','photo-open','↗'));meta.append(el('h3','',work.title),el('p','',[work.location,work.year].filter(Boolean).join(' / ')));a.append(frame,meta);return a; }
+function panoCard(work) { const a=workLink(work,'pano-card'), content=el('div','pano-content'), copy=el('div');copy.append(el('p','','360° 全景'),el('h3','',work.title),el('p','',work.location));content.append(copy,el('span','pano-enter','进入全景 ↗'));a.append(image(work,true,true),content);return a; }
 function renderCollection(kind, data, append = false, restore = false) {
   const list = collections[kind];
   const {target, pagination, progress, button, card, firstPage} = list;
   const {works, total, limit} = data;
-  const cards = works.map(card);
+  const current=[...target.children];
+  const reuse=!append&&works.length===current.length&&works.every((w,i)=>{
+    const a=current[i],img=a.querySelector('img');
+    return a.dataset.workId===w.id&&img?.alt===w.title&&
+      (img.dataset.src||img.getAttribute('src'))===w.preview&&
+      a.querySelector('p')?.textContent===[w.location,w.year].filter(Boolean).join(' / ');
+  });
+  const cards = reuse ? current : works.map(card);
+  if(reuse)current.forEach((a,i)=>{
+    const img=a.querySelector('img');
+    img.draggable=portfolio.settings.imageGuard!=='on';
+    if(kind==='photo'&&!a.querySelector('.photo-open'))img.after(el('span','photo-open','↗'));
+    a.onclick=e=>{if(e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();open(works[i]);};
+  });
   if (append) {
     target.append(...cards);
     if (!restore) cards[0]?.focus({preventScroll:true});
   } else {
-    target.replaceChildren(...cards);
+    if(!reuse){
+      target.querySelectorAll('img[data-src]').forEach(img=>nearby?.unobserve(img));
+      target.replaceChildren(...cards);
+    }
     if (!works.length) {
       const filters = page === 'home' ? {} : { q: query, category: selected, location: place, year };
       target.append(el('p','empty-state',emptyCollection(kind,total,filters)));

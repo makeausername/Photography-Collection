@@ -470,3 +470,27 @@
 @media(max-width:480px){
   .viewer-stage :is(.pano-controls,.pano-tools) :is(button,select) { padding-inline:6px; font-size:12px }
 }
+/* Keep pre-rendered card geometry while the cover gets the connection. */
+img[data-src]{visibility:hidden}
+@media (scripting:none){img[data-src]{display:none}}
+.viewer-stage:has([data-planet]) :is(.pano-hotspot,.pano-hotspot-picker){visibility:hidden!important}
+.viewer-stage .pano-tools{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:min(364px,calc(100% - 16px));
+  padding:5px;background:#101915ed;border-radius:9px;gap:3px
+}
+.viewer-stage .pano-tools :is(button,select){
+  width:100%;padding-inline:3px;border-color:transparent;background:#ffffff0c;
+}
+.viewer-stage .pano-tools button:hover{background:#ffffff20}
+.viewer-stage .pano-tools select option{background:#101915;color:#fff}
+@media(max-height:430px) and (min-width:560px){
+  .viewer-stage .pano-tools{grid-template-columns:repeat(7,minmax(0,1fr));width:min(660px,calc(100% - 16px))}
+}
+@media(max-width:340px){
+  .viewer-stage .pano-tools :is(button,select){padding-inline:1px}
+}
+.viewer-stage .pano-controls .pano-stop{order:-1;color:#d1e9af}
+@media(max-width:380px){
+  .viewer-stage .pano-controls{gap:2px}
+  .viewer-stage .pano-controls button{padding-inline:4px}
+}

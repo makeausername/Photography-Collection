@@ -1,5 +1,6 @@
 import { usageMap, statusOf } from './admin-usage.js';
 import { metadataInputs, batchRows, similar, signature } from './admin-rows.js';
+import { tourEditor } from './tour-editor.js';
 import { pointsOf,checkPoints } from './panorama-hotspots.js';
 import { acceptsEnquiries } from './contact.js';
 import { mountPreview } from './admin-preview.js';
@@ -436,6 +437,7 @@ window.addEventListener('beforeunload',e=>{if(hasUnsaved()){e.preventDefault();e
 $('#logout').onclick=async()=>{if(hasUnsaved()&&!confirm('还有未保存的修改或未完成的上传，确定退出？'))return;try{await api('/api/logout',json('POST',{}));settingsDirty=editDirty=batchDirty=false;queue=[];try{sessionStorage.removeItem(locationKey);}catch{}location.reload();}catch(e){toast(e.message);}};
 let tilePoll, tileToken=0, angleView, angleRequest, viewerScript, angleToken=0;
 let angleObserver,angleFrame;
+const itinerary=tourEditor($('#work-form'),()=>angleView,()=>$('#angle-preview').onclick());
 function fitAnglePreview(){
   cancelAnimationFrame(angleFrame);
   angleFrame=requestAnimationFrame(()=>{
@@ -509,7 +511,7 @@ $('#angle-preview').onclick=async()=>{
       canvas.hidden=false;
       const unavailable=()=>{if(active())help.textContent='高清预览已过期，请重新打开预览。';};
       const view=await engine.sphere({container:canvas,work,config:{sphere:{...info,private:true}},
-        yaw,pitch,hfov,signal,callbacks:{quality:'ultra',spin(){},gyro(){},removed:unavailable,
+        yaw,pitch,hfov,signal,callbacks:{quality:'ultra',spin(){},gyro(){},motion:value=>itinerary.state(value==='tour'),removed:unavailable,
           warning(){if(active())help.textContent='部分高清细节未加载，可重新打开预览。';},
           recovered(){if(active())help.textContent=instructions;},
           crowded(value){
@@ -570,8 +572,8 @@ async function showTiles(work,action='check'){
   }
 }
 $('#edit-dialog').addEventListener('close',()=>{closeAngles();tileToken++;clearTimeout(tilePoll);});
-const workLabels={extraHotspots:'其他漫游热点',hotspotTarget:'热点目标',hotspotYaw:'热点水平角',hotspotPitch:'热点俯仰角',yaw:'水平角',pitch:'俯仰角',hfov:'视野',title:'标题',category:'题材',location:'地点',year:'时间',description:'描述',seriesId:'所属系列',vcgLicenseUrl:'视觉中国链接',tuchongLicenseUrl:'图虫链接',panoramaMode:'全景加载方式',status:'发布状态'};
-const workValues=work=>({...work,extraHotspots:JSON.stringify(work.extraHotspots||[]),hotspotTarget:work.hotspotTarget||'',hotspotYaw:String(work.hotspotYaw??0),hotspotPitch:String(work.hotspotPitch??0),yaw:String(work.yaw??0),pitch:String(work.pitch??0),hfov:String(work.hfov??100),status:statusOf(work),panoramaMode:work.panoramaMode||'auto'});
+const workLabels={tour:'巡游路线',extraHotspots:'其他漫游热点',hotspotTarget:'热点目标',hotspotYaw:'热点水平角',hotspotPitch:'热点俯仰角',yaw:'水平角',pitch:'俯仰角',hfov:'视野',title:'标题',category:'题材',location:'地点',year:'时间',description:'描述',seriesId:'所属系列',vcgLicenseUrl:'视觉中国链接',tuchongLicenseUrl:'图虫链接',panoramaMode:'全景加载方式',status:'发布状态'};
+const workValues=work=>({...work,tour:JSON.stringify(work.tour||[]),extraHotspots:JSON.stringify(work.extraHotspots||[]),hotspotTarget:work.hotspotTarget||'',hotspotYaw:String(work.hotspotYaw??0),hotspotPitch:String(work.hotspotPitch??0),yaw:String(work.yaw??0),pitch:String(work.pitch??0),hfov:String(work.hfov??100),status:statusOf(work),panoramaMode:work.panoramaMode||'auto'});
 function draftPoints(){
   const f=$('#work-form').elements;
   return pointsOf({hotspotTarget:f.hotspotTarget.value,hotspotYaw:f.hotspotYaw.value,hotspotPitch:f.hotspotPitch.value,
@@ -667,6 +669,7 @@ function fillWork(work,values){
   for(const key of Object.keys(workLabels))$('#work-form').elements[key].value=values[key]??'';
   fields.hotspotTarget.onchange();
   renderExtraHotspots(fields);
+  itinerary.load();
   $('#pano-editor').hidden=work.kind!=='panorama';
   if(work.kind==='panorama'){
     const mode=$('#work-form').elements.panoramaMode;
@@ -750,6 +753,7 @@ $('#work-form').onsubmit=event=>{
   const conflicts=workConflicts.filter(key=>payload[key]!==workValues(editingWork)[key]);
   if(conflicts.length&&!confirm('以下字段在其他窗口也已修改，确定使用当前表单覆盖？\n'+
     conflicts.map(k=>workLabels[k]+'（线上最新值） '+(editingWork[k]||'空')).join('\n')))return;
+  payload.tour=JSON.parse(payload.tour||'[]');
   payload.extraHotspots=JSON.parse(payload.extraHotspots||'[]');
   payload.editVersion=editingWork.editVersion;
   return saveWorks(false,()=>api('/api/works/'+editingWork.id,json('PUT',payload)));
