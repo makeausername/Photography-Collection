@@ -494,3 +494,128 @@ img[data-src]{visibility:hidden}
   .viewer-stage .pano-controls{gap:2px}
   .viewer-stage .pano-controls button{padding-inline:4px}
 }
+/* Phone viewer: keep the photograph and its caption together. */
+.collection-page .filters { scroll-padding-inline:4px }
+.viewer-dialog .pano-controls { gap:10px }
+.viewer-stage .pano-tools { gap:8px; padding:8px }
+.viewer-stage .pano-scenes { gap:10px }
+@media(max-width:700px), (orientation:landscape) and (max-height:540px) {
+  .viewer-dialog .viewer-top { flex:none; padding:6px 14px; letter-spacing:0 }
+  .viewer-dialog .viewer-actions { gap:clamp(12px,4vw,20px) }
+  #viewer-kind,.viewer-dialog.immersive #viewer-position { display:none }
+  #viewer-position { white-space:nowrap; margin-left:8px; font-size:14px; letter-spacing:2px; font-variant-numeric:tabular-nums }
+  .viewer-dialog .viewer-navigation {
+    order:5; flex:none; min-height:62px; margin:0 16px; padding:8px 0;
+    gap:clamp(12px,4vw,20px); background:transparent; border-top:1px solid #ffffff24
+  }
+  #viewer-page { margin-left:auto; font-size:14px; color:inherit; padding-inline:6px }
+  .viewer-dialog:not(.immersive) :is(.viewer-actions,.viewer-navigation) button,
+  .viewer-dialog.immersive #close-viewer {
+    width:44px; height:44px; min-width:44px; padding:0; border:none; border-radius:50%;
+    font-size:0; letter-spacing:0; background:none; color:inherit; display:flex; align-items:center; justify-content:center
+  }
+  .viewer-dialog :is(.viewer-actions,.viewer-navigation) button::before {
+    content:""; width:23px; height:23px; background:currentColor;
+    -webkit-mask:var(--symbol) center/contain no-repeat;
+    mask:var(--symbol) center/contain no-repeat
+  }
+  .viewer-dialog :is(.viewer-actions,.viewer-navigation) button:active { background:#ffffff15 }
+  .viewer-dialog #viewer-info { font-size:0; text-decoration:none }
+  .viewer-dialog .viewer-top:focus { outline:none }
+  .viewer-dialog #viewer-info[aria-expanded=true] { color:#d1e9af }
+  #viewer-info { --symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6m0-10v.4'/%3E%3C/svg%3E") }
+  #close-viewer { --symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 5l14 14M19 5 5 19'/%3E%3C/svg%3E") }
+  #share-work { --symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V3m-4 4 4-4 4 4 M7 10H5v11h14V10h-2'/%3E%3C/svg%3E") }
+  #viewer-previous,#viewer-next { --symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 12H4m7-7-7 7 7 7'/%3E%3C/svg%3E") }
+  #photo-zoom { --symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0M15.5 15.5 21 21M7.5 10.5h6M10.5 7.5v6'/%3E%3C/svg%3E") }
+  #photo-zoom[aria-pressed=true] { --symbol:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0M15.5 15.5 21 21M7.5 10.5h6'/%3E%3C/svg%3E") }
+  #viewer-next::before { transform:rotate(180deg) }
+  .viewer-dialog .viewer-bottom { display:block; flex:none; padding:14px 22px 6px; max-height:30dvh; line-height:1.7 }
+  .viewer-bottom h2 { font-size:19px; font-weight:500; line-height:1.45; letter-spacing:1px }
+  #viewer-meta { display:block; margin:5px 0 0; color:#adb7b0; font-size:13px }
+  #viewer-description { margin:10px 0 0; color:#d3d8d3; font-size:14px; line-height:1.85 }
+  #viewer-description:empty,.viewer-dialog [hidden] { display:none!important }
+  .viewer-rights summary { color:#b6beb8; cursor:pointer; min-height:44px; line-height:44px; font-size:13px; width:fit-content }
+  .viewer-rights a,.viewer-bottom .credit a { display:inline-flex; min-height:44px; align-items:center }
+  .viewer-dialog.is-photo:not(.immersive) .viewer-stage:not(.photo-zoomed) {
+    flex:0 1 auto; aspect-ratio:var(--frame-ratio); width:100%; margin-top:auto; min-height:100px
+  }
+  .viewer-dialog.is-photo:not(.immersive) .viewer-stage:not(.photo-zoomed)>img { position:absolute; inset:0 }
+  .viewer-dialog.is-photo:not(.immersive) .viewer-bottom { margin-bottom:auto; max-height:min(38dvh,300px) }
+  .viewer-dialog.is-photo:has(#viewer-info-panel[hidden]) .viewer-stage:not(.photo-zoomed) { margin-bottom:auto }
+  .viewer-dialog:not(.is-photo) .viewer-bottom { max-height:clamp(148px,23dvh,224px) }
+  .viewer-stage .pano-controls.compact { gap:12px; right:max(12px,env(safe-area-inset-right)) }
+  .viewer-stage .pano-controls.compact button { padding-inline:12px; font-size:14px; border-radius:22px }
+  .viewer-stage .pano-controls.compact #pano-fullscreen { order:1 }
+  .viewer-stage .pano-controls.compact [aria-label="全景选项"] { order:2 }
+  .viewer-stage .pano-tools {
+    grid-template-columns:repeat(3,minmax(0,1fr)); right:max(10px,env(safe-area-inset-right));
+    width:min(356px,calc(100% - 20px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    max-height:calc(100% - var(--controls-offset,56px) - 70px); overflow:auto; overscroll-behavior:contain
+  }
+  .viewer-stage .pano-tools :is(button,select) { font-size:13px; padding-inline:2px }
+  .viewer-stage .pano-scenes {
+    flex-wrap:nowrap; justify-content:flex-start; overflow:auto; max-height:92px;
+    background:#101915; border-radius:8px
+  }
+  .viewer-stage .pano-scenes button { flex:none }
+  .share-dialog[open] {
+    margin:0; width:100%; height:100dvh; min-height:0; max-height:100dvh; max-width:none;
+    border:none; border-radius:0; overflow:auto; overscroll-behavior:contain;
+    padding:max(12px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left))
+  }
+  .share-dialog .share-header h2 { font-size:23px }
+  .share-dialog .share-platforms { margin-bottom:16px }
+  .share-dialog .share-work-title { margin:4px 0 10px; overflow-wrap:anywhere }
+  .share-dialog .share-layout { gap:16px; grid-template-columns:minmax(0,1fr) }
+  .share-dialog .share-preview { padding:0; background:none; border:none; text-align:center }
+  #share-image-label { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
+  #share-card { margin-inline:auto; width:clamp(96px,23dvh,212px); border-radius:3px }
+  .share-dialog #share-poster { max-height:36dvh }
+  .share-dialog .share-options { font-size:14px }
+  .share-dialog .share-options #wechat-help { margin:0 0 8px }
+  .share-dialog .share-options details { margin-top:8px }
+  .share-dialog .share-save { margin-top:8px }
+  .share-dialog .share-options summary { font-size:14px }
+  #share-wechat { display:grid; grid-template-columns:1fr 1fr; column-gap:12px }
+  #share-wechat[hidden] { display:none }
+  #share-wechat > :is(p,button,details[open]) { grid-column:1/-1 }
+  #share-wechat details[open] { order:1 }
+  .share-dialog :is(.share-primary,.share-save,summary) { min-height:44px }
+  .share-dialog summary { padding-block:10px }
+  .share-dialog #copy-share-link { background:transparent; color:#2c4335 }
+}
+@media(orientation:landscape) and (max-height:540px) and (min-width:511px) {
+  .viewer-dialog:not(.immersive) .viewer-navigation { min-height:54px; border:none; margin:0; padding:0; gap:10px }
+  .viewer-dialog:not(.immersive) .viewer-top { justify-content:space-between; padding-left:224px }
+  .viewer-dialog .viewer-actions { gap:12px }
+  .viewer-stage .pano-tools { grid-template-columns:repeat(5,minmax(0,1fr)); width:min(520px,calc(100% - 28px)) }
+}
+@media(orientation:landscape) and (max-height:540px) {
+  .share-dialog .share-header { padding-right:4px }
+  .share-dialog .share-work-title { margin:0; max-width:45%; position:absolute; top:max(22px,env(safe-area-inset-top)); left:34%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+  .share-dialog .share-platforms { margin:0 0 10px }
+  .share-dialog .share-layout { grid-template-columns:32% 1fr; gap:20px }
+  .share-dialog #share-card { width:min(100%,43dvh) }
+  .share-dialog #share-poster { max-height:53dvh }
+  .share-dialog #share-wechat { display:grid; grid-template-columns:1fr 1fr; gap:10px }
+  .share-dialog #share-wechat > button { grid-column:auto }
+  #share-wechat :is(p,details[open]),#share-wechat:has(#system-share[hidden]+#wechat-menu[hidden]) #copy-share-link { grid-column:1/-1 }
+  .share-dialog .share-primary { margin:0; padding-inline:5px }
+  .share-dialog #share-wechat details,.share-dialog #share-wechat #wechat-help { margin:0 }
+}
+@media(orientation:landscape) and (max-height:430px) and (min-width:550px) {
+  .viewer-stage .pano-tools {
+    grid-template-columns:repeat(9,minmax(52px,1fr)); width:min(740px,calc(100% - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    right:max(8px,env(safe-area-inset-right)); padding:5px; overflow-x:auto; justify-content:start
+  }
+  .viewer-stage .pano-tools :is(button,select) { font-size:12px; padding-inline:0 }
+}
+@media(max-height:620px) and (orientation:portrait) {
+  .share-dialog .share-work-title { margin-block:0 }
+  .share-dialog .share-platforms { margin-bottom:10px }
+  .share-dialog .share-layout { gap:12px }
+  .share-dialog #share-card { width:18dvh }
+  .share-dialog .share-primary { margin-top:8px }
+  .share-dialog .share-options #wechat-help { font-size:13px; line-height:1.6; margin-bottom:0 }
+}

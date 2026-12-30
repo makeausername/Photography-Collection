@@ -148,7 +148,7 @@ function filterButtons(){const target=$('#filters');if(!target)return;target.hid
 const filterBar=$('#filters');
 function updateEdges(){
   if(!filterBar)return;
-  filterBar.classList.toggle('more-left',filterBar.scrollLeft>1);
+  filterBar.classList.toggle('more-left',filterBar.scrollLeft>4);
   filterBar.classList.toggle('more-right',filterBar.scrollWidth-filterBar.clientWidth-filterBar.scrollLeft>1);
 }
 if(filterBar){
@@ -315,8 +315,12 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
   stage.before(navigationError,busy);
   stage.replaceChildren();
   stage.classList.remove('photo-zoomed');
+  stage.style.setProperty('--frame-ratio', work.width && work.height ? work.width+' / '+work.height : '3 / 2');
+  $('#viewer-info-panel').scrollTop=0;
+  rights.open=false;
   $('#photo-zoom').hidden=work.kind!=='photo';
   $('#photo-zoom').textContent='放大';
+  $('#photo-zoom').setAttribute('aria-label','放大');
   $('#photo-zoom').setAttribute('aria-pressed','false');
   $('#viewer-title').textContent = work.title; $('#viewer-description').textContent = work.description;
   const series = page === 'work' && portfolio.series.find(s => s.id === work.seriesId);
@@ -336,7 +340,9 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
     }
     for(const [key,label]of [['vcgLicenseUrl','视觉中国授权 ↗'],['tuchongLicenseUrl','图虫授权 ↗']])if(work[key]){const a=el('a','',label);a.href=work[key];a.target='_blank';a.rel='noopener noreferrer';a.dataset.license='';a.dataset.workId=work.id;notice.append(a);}
   }
-  if (!$('#viewer-dialog').open) $('#viewer-dialog').showModal(); document.body.style.overflow = 'hidden';
+  rights.hidden=!notice.textContent;
+  if (!viewer.open) viewer.showModal();
+  document.body.style.overflow = 'hidden';
   $('#viewer-page').href = '/work/' + encodeURIComponent(work.id);
   neighbors = {};
   $('#viewer-error').hidden = true;
@@ -351,7 +357,7 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
     }
     function displayPhoto(img){
       img.loading='eager';
-      img.onload=()=>{if(ticket===viewerTicket){preview?.remove();sizePhoto();}};
+      img.onload=()=>{if(ticket===viewerTicket){preview?.remove();stage.style.setProperty('--frame-ratio',img.naturalWidth+' / '+img.naturalHeight);sizePhoto();}};
       img.onerror=()=>{
         if(ticket!==viewerTicket || !viewer.open)return;
         const retry=el('button','image-retry','图片加载失败，点此重试');
@@ -516,6 +522,28 @@ landscape.addEventListener('change', () => { if (viewer.open) setInfo(!landscape
 const zoomButton=el('button','photo-zoom','放大');
 zoomButton.id='photo-zoom';
 $('#viewer-page').before(zoomButton);
+const compactViewer = matchMedia('(max-width:700px), (max-height:540px) and (orientation:landscape)');
+const rights=el('details','viewer-rights');
+rights.append(el('summary','','授权说明'));
+const positionLabel=$('#viewer-position'), copyright=$('#viewer-protection');
+const meta=$('#viewer-meta'), caption=$('#viewer-description');
+function arrangeViewer(){
+  if(compactViewer.matches){
+    $('#viewer-kind').after(positionLabel);
+    caption.before(meta);
+    rights.append(copyright);
+    caption.after(rights);
+    next.after(zoomButton,$('#viewer-page'));
+  }else{
+    previous.after(positionLabel);
+    next.before(zoomButton,$('#viewer-page'));
+    $('#viewer-info-panel').append(meta);
+    caption.after(copyright);
+    rights.remove();
+  }
+}
+compactViewer.addEventListener('change',arrangeViewer);
+arrangeViewer();
 function sizePhoto(){
   const img=stage.querySelector(':scope > img:not(.pano-poster)');
   if(!img || !viewer.classList.contains('is-photo'))return;
@@ -536,6 +564,7 @@ zoomButton.onclick=()=>{
   const zoom=stage.classList.toggle('photo-zoomed');
   zoomButton.textContent=zoom?'适应':'放大';
   zoomButton.setAttribute('aria-pressed',String(zoom));
+  zoomButton.setAttribute('aria-label',zoom?'适应屏幕':'放大');
   sizePhoto();
 };
 stage.addEventListener('click', event => {

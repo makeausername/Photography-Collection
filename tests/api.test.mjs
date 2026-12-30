@@ -592,7 +592,7 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     const html = await request('/work/'+photo.id,'GET',undefined,false).then(r=>r.text());
     assert.ok(html.includes('property="og:image"')); assert.ok(html.includes(info.card));
     assert.ok(!html.includes('<img src=x onerror=alert(1)>')); assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
-    for (const [asset,width,height] of [['card.jpg',1200,630],['poster.jpg',1080,1440]]) {
+    for (const [asset,width,height] of [['cover.jpg',640,640],['card.jpg',1200,630],['poster.jpg',1080,1440]]) {
       const response = await request('/work/'+photo.id+'/'+asset,'GET',undefined,false);
       assert.equal(response.status,200); assert.equal(response.headers.get('cache-control'),'private, no-store');
       const meta = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
@@ -601,7 +601,7 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     const qr=await request('/work/'+photo.id+'/qr.svg','GET',undefined,false);
     assert.equal(qr.status,200); assert.match(await qr.text(),/<svg/);
     await request('/api/works/batch','PATCH',{ids:[photo.id],changes:{status:'draft'}});
-    for (const url of ['/api/share/'+photo.id,'/work/'+photo.id,'/work/'+photo.id+'/card.jpg','/work/'+photo.id+'/poster.jpg','/work/'+photo.id+'/qr.svg']) assert.equal((await request(url,'GET',undefined,false)).status,404);
+    for (const url of ['/api/share/'+photo.id,'/work/'+photo.id,'/work/'+photo.id+'/cover.jpg','/work/'+photo.id+'/card.jpg','/work/'+photo.id+'/poster.jpg','/work/'+photo.id+'/qr.svg']) assert.equal((await request(url,'GET',undefined,false)).status,404);
   });
   await t.test('替换图片保持链接和资料，失败保留原图', async () => {
     await request('/api/works/batch','PATCH',{ids:[photo.id],changes:{status:'published'}});
@@ -637,7 +637,7 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     for(const query of ['', '?series='+series.id]){
       const info=await request('/api/page-share'+query,'GET',undefined,false).then(r=>r.json());assert.ok(!JSON.stringify(info).includes('/uploads/'));
       const html=await request(query?'/series/'+series.id:'/').then(r=>r.text());assert.ok(html.includes(info.card));
-      for(const [asset,w,h] of [['card',1200,630],['poster',1080,1440]]){const response=await fetch(info[asset]);assert.equal(response.status,200);const meta=await sharp(Buffer.from(await response.arrayBuffer())).metadata();assert.equal(meta.width,w);assert.equal(meta.height,h);}
+      for(const [asset,w,h] of [['card',640,640],['poster',1080,1440]]){const response=await fetch(info[asset]);assert.equal(response.status,200);const meta=await sharp(Buffer.from(await response.arrayBuffer())).metadata();assert.equal(meta.width,w);assert.equal(meta.height,h);}
     }
     await request('/api/series/'+series.id,'PUT',{title:series.title,status:'draft'});assert.equal((await request('/api/page-share?series='+series.id)).status,404);assert.equal((await request('/share/series/'+series.id+'/card.jpg')).status,404);
     await request('/api/works/'+second.id,'DELETE');

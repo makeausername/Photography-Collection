@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkS
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderPublicPage as renderPage, validSocialURL } from './lib/public-pages.mjs';
+import { shareCover } from './lib/share-cover.mjs';
 import { shareInfo, shareArtwork, qrImage } from './lib/sharing.mjs';
 import { protectionSettings, parseProtection, displayImages } from './lib/image-protection.mjs';
 
@@ -721,16 +722,27 @@ app.get('/api/page-share',(req,res)=>{
   const value=pageShare(db,publicOrigin(req),typeof req.query.series==='string'?req.query.series:'');
   if(!value)return res.sendStatus(404);res.json(value.info);
 });
+// Share previews use the existing protected derivative and local bandwidth.
+async function shareSource(work, settings, asset) {
+  const square = asset === 'cover.jpg' || (asset === 'poster.jpg' && work.kind === 'panorama');
+  if (!square) return displayImage(work,'preview',{...settings,watermark:'on'});
+  const source = await displayImage(work,'preview',settings);
+  return shareCover(work,settings,source);
+}
 let pageShareJobs=0;
 async function pageShareAsset(req,res){
   res.set('Cache-Control','private, no-store');
   const origin=publicOrigin(req),seriesId=req.params.id || '',value=pageShare(db,origin,seriesId);
-  if(!value||!['card.jpg','poster.jpg','qr.svg'].includes(req.params.asset))return res.sendStatus(404);
+  if(!value||!['card.jpg','cover.jpg','poster.jpg','qr.svg'].includes(req.params.asset))return res.sendStatus(404);
   if(pageShareJobs>=4)return res.sendStatus(503);pageShareJobs++;
   const settings=protectionSettings(db.settings),same=()=>JSON.stringify(pageShare(db,origin,seriesId))===JSON.stringify(value)&&JSON.stringify(protectionSettings(db.settings))===JSON.stringify(settings);
   try {
     if(req.params.asset==='qr.svg'){const svg=await qrImage(value.info.url);if(!same())return res.sendStatus(404);return res.type('svg').send(svg);}
-    const source=value.cover?await displayImage(value.cover,'preview',{...settings,watermark:'on'}):null;
+    const source=value.cover?await shareSource(value.cover,settings,req.params.asset):null;
+    if(req.params.asset==='cover.jpg'){
+      if(!source || !same())return res.sendStatus(404);
+      return res.type('jpg').send(source);
+    }
     const buffer=await pageShareArtwork(settings,value,source,req.params.asset==='poster.jpg');
     await deliverImage(res,buffer,'jpg',same);
   }catch{res.status(503).send('分享封面暂时无法显示，请稍后重试');}
@@ -753,7 +765,7 @@ let shareJobs = 0;
 app.get('/work/:id/:asset', async (req,res) => {
   res.set('Cache-Control','private, no-store');
   const work = publicById(db,req.params.id);
-  if (!work || !['card.jpg','poster.jpg','qr.svg'].includes(req.params.asset)) return res.sendStatus(404);
+  if (!work || !['card.jpg','cover.jpg','poster.jpg','qr.svg'].includes(req.params.asset)) return res.sendStatus(404);
   if (shareJobs >= 4) return res.status(503).send('分享图片正在准备，请稍后重试');
   shareJobs++;
   const settings = protectionSettings(db.settings);
@@ -762,7 +774,13 @@ app.get('/work/:id/:asset', async (req,res) => {
     let content;
     if (req.params.asset === 'qr.svg') content = await qrImage(info.url);
     else {
-      const source = await displayImage(work, 'preview', {...settings,watermark:'on'});
+      const source = await shareSource(work,settings,req.params.asset);
+      if (req.params.asset === 'cover.jpg') {
+        const current = publicById(db,work.id);
+        if (!current || current.image!==work.image || current.yaw!==work.yaw ||
+            JSON.stringify(settings)!==JSON.stringify(protectionSettings(db.settings))) return res.sendStatus(404);
+        return res.type('jpg').send(source);
+      }
       content = await shareArtwork(work,settings,info,source,req.params.asset === 'poster.jpg');
     }
     if (!publicById(db,work.id)) return res.sendStatus(404);

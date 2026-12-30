@@ -10,6 +10,8 @@ async function openShareEndpoint(endpoint,heading) {
   $('#share-title').textContent='';
   $('#share-status').textContent='正在准备分享…'; $('#share-content').hidden=true;
   $('#share-dialog').showModal();
+  $('#share-dialog').scrollTop=0;
+  $('.share-link-details').open=false;
   try {
     const response=await fetch(endpoint);
     if(!response.ok) throw Error();
@@ -19,14 +21,17 @@ async function openShareEndpoint(endpoint,heading) {
     $('#share-title').textContent=info.title;
     $('#share-local').hidden=!info.local;
     $('#share-qr-details').hidden=info.local; $('#share-qr-details').open=false;
-    if(!info.local)$('#share-qr').src=info.qr;
-    $('#share-poster').src=info.poster; $('#share-card').src=info.card;
+    $('#share-qr-details').ontoggle=()=>{
+      if($('#share-qr-details').open && !info.local) $('#share-qr').src=info.qr;
+    };
+    $('#share-card').src=info.card;
     $('#save-poster').href=info.poster;
     $('#share-content').hidden=false;
     choose('wechat');
   } catch {if(ticket===loadId)$('#share-status').textContent='暂时无法分享，请稍后再试。';}
 }
 function choose(platform) {
+  if(platform==='xhs' && $('#share-poster').src!==current.poster) $('#share-poster').src=current.poster;
   $('#share-status').textContent='';
   for(const b of document.querySelectorAll('[data-share-platform]')) b.setAttribute('aria-pressed',String(b.dataset.sharePlatform===platform));
   $('#share-wechat').hidden=platform!=='wechat'; $('#share-xhs').hidden=platform!=='xhs';
