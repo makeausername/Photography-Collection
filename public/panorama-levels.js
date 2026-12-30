@@ -15,6 +15,22 @@ export function chooseLevel(levels,{width,height,hFov,vFov,quality,moving,weak,c
   const target=quality==='ultra'?Infinity:demand*1.2;
   return eligible.find(l=>l.width>=target) || eligible.at(-1);
 }
+// Maximise each frustum plane over the curved patch, not only its corners.
+// Spherical bounds alone include many invisible cells around the poles.
+export function patchVisible(cell,planes){
+  const {yaw,du,v,dv}=cell;
+  const top=(.5-v)*Math.PI,bottom=top-dv*Math.PI;
+  for(const {normal:n,constant} of planes){
+    const gap=Math.max(0,Math.abs(shortestTurn(Math.atan2(-n.x,n.z),yaw))-du*Math.PI);
+    const horizontal=Math.hypot(n.x,n.z)*Math.cos(gap);
+    const height=p=>horizontal*Math.cos(p)+n.y*Math.sin(p);
+    const peak=Math.atan2(n.y,horizontal);
+    const reach=peak>=bottom&&peak<=top ? Math.hypot(horizontal,n.y) :
+      Math.max(height(bottom),height(top));
+    if(reach*10+constant<-.01)return false;
+  }
+  return true;
+}
 export function geometryFor(level,col,row,size,overlap){
   const left=col*size,top=row*size;
   const w=Math.min(size,level.width-left),h=Math.min(size,level.height-top);
@@ -51,16 +67,24 @@ export function blobPool(limit){
 
 // EffectiveType can stay at 4g during congestion. Count body time, not decode time.
 export function linkMonitor(){
-  let slow=false,fast=0,measured=false;
+  let slow=false,fast=0,measured=false,lag=0;
   return {
     get slow(){return slow;},
     limited(hint){
       if(hint?.saveData||slow)return true;
       return !measured && (/2g|3g/.test(hint?.effectiveType)||hint?.rtt>400);
     },
-    sample(bytes,elapsed,parallel=1){
+    sample(bytes,elapsed,parallel=1,tile=false){
+      // One long parallel transfer is not a network change. Require a run
+      // of slow tiles and let the existing quiet probe decide recovery.
       if(bytes<8192||elapsed<0)return;
       const rate=bytes*Math.max(1,parallel)/Math.max(1,elapsed);
+      if(tile){
+        if(slow)return;
+        lag=elapsed>2200||elapsed>480&&rate<200 ? lag+1 : Math.max(0,lag-1);
+        if(lag>=3){slow=true;fast=lag=0;}
+        return;
+      }
       if(elapsed>1250 || elapsed>420 && rate<180){
         slow=true;fast=0;
       }else if(elapsed<800 && rate>320){
@@ -84,7 +108,7 @@ export function linkMonitor(){
       measured=true;slow=false;fast=0;
       return true;
     },
-    reset(){slow=false;fast=0;measured=false;}
+    reset(){slow=false;fast=lag=0;measured=false;}
   };
 }
 

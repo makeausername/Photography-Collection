@@ -96,6 +96,24 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
   const extra=button('更多',()=>{toolsOpen=!toolsOpen;showTools();});
   extra.setAttribute('aria-label','全景选项');
   const spin=button('自动旋转',()=>instance.rotate());
+  let motion='';
+  const endMotion=button('跳过开场',()=>instance.stop());
+  endMotion.hidden=true;endMotion.className='pano-stop';
+  const planet=button('小行星',()=>instance.planet());
+  const tour=button('开始巡游',()=>motion==='tour'||motion==='intro'?instance.stop():instance.tour());
+  const replay=button('重播开场',()=>{toolsOpen=false;showTools();instance.intro();});
+  function motionChanged(value){
+    motion=value;
+    const active=value==='intro'||value==='tour';
+    tour.setAttribute('aria-pressed',String(active));
+    tour.textContent=active?'停止巡游':'开始巡游';
+    endMotion.hidden=!active;
+    endMotion.textContent=value==='intro'?'跳过开场':'停止巡游';
+    planet.setAttribute('aria-pressed',String(value==='planet'));
+    planet.textContent=value==='planet'?'普通视角':'小行星';
+    if(value)hint.hidden=true;
+    if(!value||value==='tour')wake();
+  }
   const gyro=button('陀螺仪',async()=>{
     try{gyro.setAttribute('aria-pressed',String(await instance.gyro()));}
     catch{hint.textContent='请允许浏览器读取设备方向，再试一次';hint.hidden=false;}
@@ -114,7 +132,8 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
   const scenes=button('场景',()=>{sceneList.hidden=!sceneList.hidden;scenes.setAttribute('aria-expanded',String(!sceneList.hidden));});
   extra.hidden=tools.hidden=sceneList.hidden=gyro.hidden=scenes.hidden=true;
   controls.append(extra);
-  tools.append(quality,spin,gyro,scenes);
+  tools.append(quality,planet,tour,replay,spin,gyro,scenes);
+  controls.append(endMotion);
   stage.append(tools,sceneList,backButton,detail);
   // The retry button or a larger system font may wrap either toolbar.
   // Keep the scene strip above the actual rows, including safe-area padding.
@@ -143,7 +162,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     if(!ready)return;
     clearTimeout(idle);controls.hidden=false;
     idle=setTimeout(()=>{
-      if(!toolsOpen && !controls.querySelector(':focus-visible') && full())controls.hidden=true;
+      if(!toolsOpen && !controls.querySelector(':focus-visible') && (full()||motion==='tour'))controls.hidden=true;
     },3200);
   };
   on(stage,'pointermove',event=>{if(event.pointerType!=='touch')wake();});
@@ -316,9 +335,18 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
       const useSphere=!simple&&!legacy&&config.sphere;
       if(useSphere){
         try{
+          // Fetch once in parallel with the cold renderer. Subsequent opens
+          // must consult its revision-keyed in-memory pool first.
+          let early;
+          if(!engine&&config.sphere.levels.length){
+            const url='/panorama/'+encodeURIComponent(work.id)+'/hd/'+config.sphere.revision+'/base.webp';
+            early={start:performance.now(),result:readMedia(url,request.signal,r=>r.blob())
+              .then(blob=>({blob}),error=>({error}))};
+          }
           engine=await import('/vendor/sphere.js');
           if(ticket!==generation)return;
-          const player=await engine.sphere({container:canvas,work,config,signal:request.signal,yaw,pitch,hfov,reuse,callbacks:{
+          const player=await engine.sphere({container:canvas,work,config,signal:request.signal,yaw,pitch,hfov,reuse,early,callbacks:{
+            motion:motionChanged,
             switching(){switching=new Promise(resolve=>{finish=resolve;});},
             quality:preferred,
             progress(text){detail.textContent=text;},
@@ -389,6 +417,14 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
             status.hidden=false;
             status.replaceChildren(node('span','','普通模式'),button('恢复高清',()=>load(false,true)),
               button('关闭',()=>{status.hidden=true;}));
+          }
+          if(useSphere&&!refresh&&!back&&!navigator.connection?.saveData &&
+             !matchMedia('(prefers-reduced-motion: reduce)').matches &&
+             !(navigator.deviceMemory<=2||navigator.hardwareConcurrency<=2)){
+            const key='intro:'+work.id+':'+config.sphere.revision;
+            let seen=false;
+            try{seen=!!sessionStorage.getItem(key);sessionStorage.setItem(key,'1');}catch{}
+            if(!seen)instance.intro();
           }
           detailWarning();
           fade=setTimeout(()=>{hint.hidden=true;},3200);

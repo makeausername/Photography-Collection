@@ -227,3 +227,19 @@ body:has(.draft-screen[open]) {overflow:hidden}
   #angle-canvas { height:clamp(130px,48dvh,240px) }
   #edit-dialog:has(#angle-canvas:not([hidden])) { max-height:98dvh; width:min(96vw,950px) }
 }
+#tour-editor{border-block:1px solid var(--line);margin:18px 0;padding:16px 0 10px}
+#tour-heading{font-size:16px;line-height:1.5;margin:0}
+#tour-editor p{margin:6px 0 10px}
+.tour-actions,#tour-list li>div:first-of-type{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#tour-editor button{min-height:44px;min-width:44px}
+#tour-editor [aria-pressed=true]{color:#315f45;background:#e6eee6}
+#tour-list{margin:0;padding:0;font-variant-numeric:tabular-nums}
+#tour-list li{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px;padding:8px 0 12px;border-top:1px solid var(--line)}
+#tour-list strong{font-size:13px}
+#tour-list li>div:first-of-type{justify-self:end;gap:0}
+#tour-list button{padding:0 5px;font-size:13px}
+#tour-list button:disabled{opacity:.4}
+#tour-list label{margin:0;font-size:12px;display:grid;gap:4px;min-width:0}
+.tour-fields{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+#tour-list input{width:100%;min-width:0;padding:6px;min-height:44px;font-size:16px}
+@media(max-width:420px){.tour-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}

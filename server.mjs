@@ -3,6 +3,7 @@ import { imageDelivery } from './lib/response-images.mjs';
 import { indexSnapshot, workById, publicById, memoized } from './lib/catalog.mjs';
 import { mountAssets } from './lib/static-assets.mjs';
 import { panoramaPyramids, revision, tileName, pyramidLevels } from './lib/panorama-pyramid.mjs';
+import { validateTour } from './public/tour.js';
 import { checkPoints,pointsOf } from './public/panorama-hotspots.js';
 import { categoryFields } from './public/categories.js';
 import { offsiteBackup } from './lib/offsite-backup.mjs';
@@ -67,6 +68,7 @@ function save(next) {
   db = indexSnapshot(next, previous);
   backups.noteWrite();
   if (previous.works !== db.works || previous.settings !== db.settings) {
+    deliverImage.clear();
     syncHD();
     warmDisplay(previous);
   }
@@ -347,6 +349,7 @@ function workFields(body,kind=body.kind,sourceId) {
   const panoramaMode=body.panoramaMode || 'auto';if(!['auto','single','tiles'].includes(panoramaMode))throw Error('全景显示方式无效');
   const link={};
   if(kind==='panorama'){
+    if(body.tour!==undefined)link.tour=validateTour(body.tour);
     link.hotspotTarget=text(body.hotspotTarget,80);
     const validateTarget=id=>{
       if(!id||id===sourceId||workById(db,id)?.kind!=='panorama')throw Error('请选择另一幅有效的全景作品');
@@ -612,6 +615,7 @@ function panoramaRevision(work){
 function viewerConfig(work){
   const config=panoramaConfig(work);
   config.sphere=hd.describe(work,protectionSettings(db.settings));
+  if(work.tour)config.tour=work.tour;
   const points=[{id:work.hotspotTarget,yaw:work.hotspotYaw,pitch:work.hotspotPitch},...(work.extraHotspots||[])];
   config.hotspots=points.flatMap(point=>{
     const target=point.id!==work.id && publicById(db,point.id,'panorama');
