@@ -120,7 +120,7 @@ function renderCollection(kind, data, append = false, restore = false) {
   pagination.hidden = !total;
   button.hidden = list.page >= list.pages;
   if (firstPage === 1) {
-    progress.textContent = list.count === total ? '共 '+total+' 幅' : list.count+' / '+total+' 幅';
+    progress.textContent = list.count+' / '+total+' 幅'+(list.count === total ? ' · 已全部显示' : '');
   } else {
     const offset = (firstPage-1)*limit;
     progress.textContent = list.count ? '第 '+(offset+1)+'–'+(offset+list.count)+' 幅 / 共 '+total+' 幅' : '共 '+total+' 幅';
