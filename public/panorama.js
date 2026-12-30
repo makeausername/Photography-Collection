@@ -108,6 +108,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     tour.setAttribute('aria-pressed',String(active));
     tour.textContent=active?'停止巡游':'开始巡游';
     endMotion.hidden=!active;
+    tour.hidden=compact.matches && active;
     endMotion.textContent=value==='intro'?'跳过开场':'停止巡游';
     planet.setAttribute('aria-pressed',String(value==='planet'));
     planet.textContent=value==='planet'?'普通视角':'小行星';
@@ -134,16 +135,35 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
   controls.append(extra);
   tools.append(quality,planet,tour,replay,spin,gyro,scenes);
   controls.append(endMotion);
+  const compact=matchMedia('(max-width:700px), (max-height:540px) and (orientation:landscape)');
+  function arrangeControls(){
+    const small=compact.matches && !extra.hidden;
+    if(small){
+      tools.append(...actions);
+      fullscreen.after(tour);
+    }else{
+      controls.prepend(...actions);
+      replay.before(tour);
+    }
+    tour.hidden=small && !endMotion.hidden;
+    controls.classList.toggle('compact',small);
+  }
+  on(compact,'change',arrangeControls);
   stage.append(tools,sceneList,backButton,detail);
   // The retry button or a larger system font may wrap either toolbar.
   // Keep the scene strip above the actual rows, including safe-area padding.
   const toolbarSize=new ResizeObserver(()=>{
-    const bottom=Math.max(44,controls.offsetHeight)+6;
+    const bottom=Math.max(44,controls.offsetHeight)+12;
     tools.style.setProperty('--controls-offset',bottom+'px');
-    sceneList.style.setProperty('--tools-offset',(bottom+Math.max(44,tools.offsetHeight)+7)+'px');
+    sceneList.style.setProperty('--tools-offset',(bottom+Math.max(44,tools.offsetHeight)+10)+'px');
   });
   toolbarSize.observe(controls);toolbarSize.observe(tools);
   life.signal.addEventListener('abort',()=>toolbarSize.disconnect(),{once:true});
+  on(tools,'click',e=>{
+    if(compact.matches && e.target===actions[2]){
+      toolsOpen=false;showTools();extra.focus({preventScroll:true});
+    }
+  });
   function showTools(){
     detail.hidden=tools.hidden=!toolsOpen;extra.setAttribute('aria-expanded',String(toolsOpen));
     if(!toolsOpen){sceneList.hidden=true;scenes.setAttribute('aria-expanded','false');}
@@ -219,7 +239,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     instance=null;
     if(!transferred&&!reuse)canvas.replaceChildren();
     delete canvas.dataset.engine;delete canvas.dataset.tiles;delete canvas.dataset.level;
-    toolsOpen=false;showTools();extra.hidden=gyro.hidden=true;
+    toolsOpen=false;showTools();extra.hidden=gyro.hidden=true;arrangeControls();
     retryDetail.hidden=true;
   }
   async function load(simple=false, refresh=false, legacy=classic){
@@ -360,7 +380,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
           reuse=null;instance=player;
           stream=player.tiles;
           stream.pause(paused);stream.quality(quality.value);
-          extra.hidden=false;
+          extra.hidden=false;arrangeControls();
           quality.hidden=!config.sphere.levels.length;
           sync();
         }catch(error){

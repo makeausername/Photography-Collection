@@ -97,6 +97,66 @@ test('前后台浏览器回归（临时库）',async t=>{
     p.on('pageerror',error=>errors.push(error.message));
     return p;
   }
+  await t.test('手机看图与方形分享封面：触区、间隔、焦点、横屏和按需加载', async()=>{
+    const p=await page(402,874);
+    try {
+      const assets=[];
+      p.on('request',req=>{if(/\/(cover\.jpg|poster\.jpg|qr\.svg)$/.test(req.url())) assets.push(req.url());});
+      await p.route('**/api/share/*',async r=>{
+        const response=await r.fetch();
+        await r.fulfill({response,json:{...await response.json(),local:false}});
+      });
+      await p.goto(base+'/works');
+      await p.waitForFunction(()=>document.querySelector('.photo-card')?.onclick);
+      assert.equal(await p.locator('#filters').evaluate(e=>e.classList.contains('more-left')),false);
+      await p.locator('.photo-card').first().tap();
+      await p.waitForSelector('#viewer-next:enabled');
+      assert.equal(await p.evaluate(()=>document.activeElement.id==='viewer-info'),false);
+      const targets=async selector=>{
+        const result=await p.locator(selector).evaluateAll(items=>{
+          const bounds=items.map(e=>e.getBoundingClientRect());
+          return bounds.every((b,i)=>b.width>=44 && b.height>=44 && b.top>=0 && b.bottom<=innerHeight &&
+            b.left>=0 && b.right<=innerWidth &&
+            items[i].contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)) &&
+            bounds.slice(i+1).every(q=>Math.max(b.left-q.right,q.left-b.right,b.top-q.bottom,q.top-b.bottom)>=7.99));
+        });
+        assert.ok(result,selector+' '+JSON.stringify(p.viewportSize()));
+      };
+      for(const [width,height] of [[402,874],[320,568],[375,667],[430,932],[568,320],[667,375],[844,390],[390,844]]){
+        await p.setViewportSize({width,height});
+        await p.waitForFunction(w=>document.querySelector('#viewer-stage').clientWidth===w,width);
+        await targets('.viewer-actions button:visible,.viewer-navigation button:visible,#viewer-page');
+        if(height>width) await targets('.viewer-rights summary,#viewer-previous,#viewer-next,#viewer-page');
+        await p.tap('#share-work');
+        await p.waitForSelector('#share-content:visible');
+        await p.waitForFunction(()=>document.querySelector('#share-card').naturalWidth===640);
+        await targets('#copy-share-link,#save-poster,#system-share:visible,#close-share');
+        await p.tap('#close-share');
+      }
+      assert.ok(assets.length && assets.every(url=>url.endsWith('/cover.jpg')));
+      await p.tap('#share-work');
+      await p.tap('#share-qr-details summary');
+      await p.waitForFunction(()=>document.querySelector('#share-qr').naturalWidth>0);
+      await p.tap('[data-share-platform=xhs]');
+      await p.waitForFunction(()=>document.querySelector('#share-poster').naturalWidth===1080);
+      await p.keyboard.press('Escape');
+      await p.waitForSelector('#share-dialog',{state:'hidden'});
+      await p.tap('#viewer-info');
+      await p.waitForSelector('#viewer-info-panel',{state:'hidden'});
+      await p.tap('#viewer-info');
+      await p.tap('.viewer-rights summary');
+      await p.waitForSelector('#viewer-protection');
+      await p.setViewportSize({width:320,height:568});
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.waitForSelector('[aria-label="全景选项"]');
+      await p.waitForSelector('.panorama-player[data-motion]');
+      await targets('.viewer-rights summary,#viewer-previous,#viewer-next,#viewer-page,.pano-controls button:visible');
+      await p.tap('.viewer-rights summary');
+      await p.waitForSelector('#viewer-protection');
+    } finally { await p.close(); }
+  });
   await t.test('手机小行星开场、巡游、触摸接管、重播和减少动态效果',async()=>{
     const p=await page(390,844,2);
     try{
