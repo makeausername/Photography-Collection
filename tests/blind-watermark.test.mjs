@@ -36,6 +36,13 @@ test('真实照片：图像级识别、缩小重编码、换图隔离与缓存�
   const first=await show(work,'image',settings);
   assert.deepEqual(first,await show({...work,title:'新标题'},'image',settings));
   assert.equal(reads,1);
+  const mobile=await show(work,'image',settings,0,75);
+  const {width,height}=await sharp(mobile).metadata();
+  assert.ok(height<=900 && width===Math.ceil(height*1.2));
+  assert.equal((await identify(mobile,[other,work]))?.id,work.id);
+  assert.deepEqual(mobile,await show(work,'image',settings,0,75));
+  assert.equal(reads,2);
+  assert.notDeepEqual(mobile,await show(work,'image',settings,0,0));
   const second=await show(other,'image',settings);
   assert.notDeepEqual(first,second);
   const resized=await sharp(first).resize(1000).jpeg({quality:75}).toBuffer();

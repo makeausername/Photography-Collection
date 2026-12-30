@@ -5,13 +5,14 @@ import { mountAssets } from './lib/static-assets.mjs';
 import { panoramaPyramids, revision, tileName, pyramidLevels } from './lib/panorama-pyramid.mjs';
 import { validateTour } from './public/tour.js';
 import { checkPoints,pointsOf } from './public/panorama-hotspots.js';
+import { phoneCover } from './public/image-sources.js';
 import { categoryFields } from './public/categories.js';
 import { offsiteBackup } from './lib/offsite-backup.mjs';
 import { mountJournal, journalEntries } from './lib/journal.mjs';
 import { panoramaConfig, panoramaTiles, warmPanoramas, viewAngles } from './lib/panorama-tiles.mjs';
 import { insights } from './lib/insights.mjs';
 import { resolveHeroSlides, parseHeroSlides, parseHeroPlayback } from './lib/hero.mjs';
-import { libraryPage, queryWorks, featured, publicWork, publicSeries, siteData, workYear } from './lib/library.mjs';
+import { libraryPage, seriesMembers, queryWorks, featured, publicWork, publicSeries, siteData, workYear } from './lib/library.mjs';
 import { exportBackup, storageInfo } from './lib/backup.mjs';
 import { openPortfolio } from './lib/database.mjs';
 import { createStorage } from './lib/storage.mjs';
@@ -139,7 +140,7 @@ app.get('/api/admin/insights',admin,(req,res)=>{
 });
 app.get('/api/library-facets',(req,res)=>{
   if(req.query.series&&!publicSeries(db).some(s=>s.id===req.query.series))return res.sendStatus(404);
-  const works=queryWorks(db,{kind:req.query.kind,series:req.query.series});
+  const works=req.query.series ? seriesMembers(db,req.query.series) : queryWorks(db,{kind:req.query.kind});
   const values=key=>[...new Set(works.map(w=>key==='year'?workYear(w):w[key]).filter(Boolean))].sort((a,b)=>b.localeCompare(a,'zh-CN'));
   res.json({locations:values('location'),years:values('year')});
 });
@@ -701,14 +702,27 @@ app.get('/media/:id/:variant', async (req, res) => {
   if (width && work.kind === 'panorama' && req.params.variant.startsWith('image.')) return res.sendStatus(400);
   const settings = protectionSettings(db.settings);
   if(width===1600 && (req.params.variant==='preview.jpg' || work.kind!=='photo'))return res.sendStatus(400);
+  let mobileX=null;
+  if(req.query.cover!==undefined){
+    if(req.query.cover!=='phone' || req.params.variant!=='image.jpg' || width)return res.sendStatus(400);
+    const slide=resolveHeroSlides(db).find(item=>item.workId===work.id);
+    // A slideshow that changed since the page was opened can still use its regular public image.
+    if(slide && phoneCover(work))mobileX=slide.mobileX ?? 50;
+  }
   res.vary('Accept');
   try {
-    const webp = await displayImage(work, req.params.variant.split('.')[0], settings, width);
+    const webp = await displayImage(work, req.params.variant.split('.')[0], settings, width, mobileX);
     // Old clients receive JPEG without retaining another disk copy.
     const format = req.params.variant.endsWith('.webp') ? 'webp' : req.accepts(['image/webp', 'image/jpeg']) === 'image/webp' && /image\/webp/i.test(req.get('Accept') || '') ? 'webp' : 'jpg';
     const content = format === 'webp' ? webp : await displayImage.jpeg(webp);
     if (!publicById(db,work.id)) return res.sendStatus(404);
     if (JSON.stringify(settings) !== JSON.stringify(protectionSettings(db.settings))) return res.sendStatus(503);
+    // Use the existing fixed-bandwidth host and disk cache. Never publish
+    // additional mobile crops to object storage.
+    if(mobileX!==null){
+      if(publicById(db,work.id)?.image!==work.image)return res.sendStatus(404);
+      return res.set('Cache-Control','private, no-cache').type(format).send(content);
+    }
     await deliverImage(res,content,format,()=>publicById(db,work.id)?.image===work.image &&
       JSON.stringify(settings)===JSON.stringify(protectionSettings(db.settings)),format==='webp');
   } catch { res.status(503).send('图片暂时无法显示，请稍后重试'); }

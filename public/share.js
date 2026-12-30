@@ -45,6 +45,7 @@ function choose(platform) {
   $('#wechat-menu').textContent=atWork?'如何转发':'打开原页';
   $('#wechat-help').textContent=env.wechat
     ? atWork?'点右上角「···」，选择发送给朋友或朋友圈。':'打开原页后，点右上角「···」转发。'
+    : !current.local && matchMedia('(pointer:fine)').matches ? '展开二维码，用微信扫一扫，或直接复制链接。'
     : env.native?'在分享菜单里选微信，也可以复制链接。':'复制链接发给朋友，或保存海报发朋友圈。';
 }
 async function copy(value, fallback, message='已复制') {

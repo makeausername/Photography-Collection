@@ -1,5 +1,5 @@
 import { acceptsEnquiries } from './contact.js';
-import { emptyCollection } from './collection-copy.js';
+import { emptyCollection, seriesCount } from './collection-copy.js';
 import { readMedia, baseCache } from './panorama-stream.js';
 import { mountPanorama,preloadScenes,clearScenes } from './panorama.js';
 import { bindPhotoSwipe, bindPhotoPan } from './photo-gestures.js';
@@ -48,7 +48,7 @@ if(cover&&!cover.complete&&!scrollY){
 const browseKey=location.pathname+location.search;
 const returning=performance.getEntriesByType('navigation')[0]?.type==='back_forward';
 const savedBrowse=returning?loadBrowseState(browseKey):null;
-let place=initialValue('location'),year=initialValue('year'),sort=initialValue('sort');
+let place=initialValue('location'),year=initialValue('year'),sort=page==='series'?'':initialValue('sort');
 function initialValue(key){return new URLSearchParams(location.search).get(key)||'';}
 const initial = new URLSearchParams(location.search);
 let selected = initial.get('category') || '', query = initial.get('q') || '', portfolio, player, currentWork, lastFocus, toastTimer, neighbors = {}, viewerTicket = 0;
@@ -101,7 +101,7 @@ function renderCollection(kind, data, append = false, restore = false) {
       target.querySelectorAll('img[data-src]').forEach(img=>nearby?.unobserve(img));
       target.replaceChildren(...cards);
     }
-    if (!works.length) {
+    if (!works.length && !(page==='series' && !total)) {
       const filters = page === 'home' ? {} : { q: query, category: selected, location: place, year };
       target.append(el('p','empty-state',emptyCollection(kind,total,filters)));
     }
@@ -112,7 +112,7 @@ function renderCollection(kind, data, append = false, restore = false) {
   list.count = (append ? list.count : 0) + works.length;
   if (kind === 'photo') {
     $('#photo-count').hidden = page === 'home';
-    $('#photo-count').textContent = page === 'home' ? '' : total+' 幅作品';
+    if(page!=='series') $('#photo-count').textContent = page === 'home' ? '' : total+' 幅作品';
     if (!append) $('#demo-note').hidden = true;
     if (works.some(w=>w.demo)) $('#demo-note').hidden = false;
   } else if (page === 'series') target.closest('section').hidden = !total;
@@ -134,7 +134,9 @@ function renderCollection(kind, data, append = false, restore = false) {
     }
   }
 }
-function filterButtons(){const target=$('#filters');if(!target)return;target.hidden=page==='home';target.replaceChildren(...['',...portfolio.categories].map(category=>{const b=el('button','filter'+(selected===category?' active':''),category||'全部');b.setAttribute('aria-pressed',String(selected===category));b.onclick=()=>{
+// Keep the server's published, series-specific subjects during filtering.
+const seriesTags=page==='series' ? [...document.querySelectorAll('#filters .filter')].slice(1).map(b=>b.textContent) : null;
+function filterButtons(){const target=$('#filters');if(!target)return;target.hidden=page==='home' || (!!seriesTags && !selected && seriesTags.length<2);target.replaceChildren(...['',...(seriesTags ?? portfolio.categories)].map(category=>{const b=el('button','filter'+(selected===category?' active':''),category||'全部');b.setAttribute('aria-pressed',String(selected===category));b.onclick=()=>{
     selected=category;updateURL();
     for(const item of target.children){
       item.classList.toggle('active',item===b);
@@ -183,9 +185,12 @@ async function loadList(kind, firstPage = 1, restoreTo = firstPage, append = fal
       if(!initialRender)$('#photo-count').textContent = '';
       $('#demo-note').hidden = true;
     }
-    if (page === 'series') target.closest('section').hidden = false;
+    if (page === 'series') {
+      list.total = null;
+      if(!initialRender) target.hidden=target.closest('section').hidden=false;
+    }
     // Server-rendered links already match the initial URL. Only clear stale results.
-    if (!initialRender || !target.querySelector('[data-work-id],.empty-state')) {
+    if (!initialRender || (page!=='series' && !target.querySelector('[data-work-id],.empty-state'))) {
       target.replaceChildren(el('p','empty-state',kind === 'panorama' ? '正在加载全景…' : '正在加载照片…'));
     }
   }
@@ -215,15 +220,26 @@ async function loadList(kind, firstPage = 1, restoreTo = firstPage, append = fal
         await loadList(kind,firstPage,restoreTo);
         if (document.activeElement === document.body) target.querySelector('a,button')?.focus();
       };
+      target.closest('section').hidden=target.hidden=false;
       target.replaceChildren(el('p','empty-state',kind === 'panorama' ? '全景列表加载失败。' : '照片加载失败。'),retry);
     }
   } finally {
     clearTimeout(timeout);
     if (list.request === request) {
       list.request = null;
+      if(page==='series') syncSeriesResults();
       target.removeAttribute('aria-busy');
       button.disabled = !list.page || list.page >= list.pages;
     }
+  }
+}
+function syncSeriesResults(){
+  const {photo,panorama}=collections;
+  if(photo.request || panorama.request || photo.total==null || panorama.total==null)return;
+  $('#photo-count').textContent=seriesCount(photo.total,panorama.total);
+  photo.target.hidden=!photo.total && !!panorama.total;
+  if(!photo.total && !panorama.total){
+    photo.target.replaceChildren(el('p','empty-state',emptyCollection('work',0,{q:query,category:selected,location:place,year})));
   }
 }
 async function loadLists(firstPage = 1, saved = null) {
@@ -335,14 +351,22 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
     if(acceptsEnquiries(portfolio.settings)){
       const contact = el('a', '', '咨询图片使用'); contact.href = '/about?work=' + encodeURIComponent(work.id) + '#contacts'; contact.dataset.workId=work.id;notice.append(contact);
     }else if(!work.vcgLicenseUrl&&!work.tuchongLicenseUrl){
-      if(notice.textContent==='照片仅供浏览，使用请先联系授权。')notice.textContent='照片仅供欣赏，使用须经授权。';
+      if(notice.textContent==='照片仅供浏览，使用请先联系授权。')notice.textContent='作品仅供欣赏，暂不接受授权申请。';
     }
     for(const [key,label]of [['vcgLicenseUrl','视觉中国授权 ↗'],['tuchongLicenseUrl','图虫授权 ↗']])if(work[key]){const a=el('a','',label);a.href=work[key];a.target='_blank';a.rel='noopener noreferrer';a.dataset.license='';a.dataset.workId=work.id;notice.append(a);}
   }
   rights.hidden=!notice.textContent;
   if (!viewer.open) viewer.showModal();
   document.body.style.overflow = 'hidden';
-  $('#viewer-page').href = '/work/' + encodeURIComponent(work.id);
+  const link=$('#viewer-page'), here=page==='work' && document.body.dataset.workId===work.id;
+  link.href='/work/'+encodeURIComponent(work.id);
+  link.textContent=here?'返回详情':'作品详情 ↗';
+  link.setAttribute('aria-label',here?'返回详情':'作品详情');
+  link.onclick=here?event=>{
+    if(event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)return;
+    event.preventDefault();
+    viewer.close();
+  }:null;
   neighbors = {};
   $('#viewer-error').hidden = true;
   busy.hidden=true;
@@ -526,6 +550,8 @@ const rights=el('details','viewer-rights');
 rights.append(el('summary','','授权说明'));
 const positionLabel=$('#viewer-position'), copyright=$('#viewer-protection');
 const meta=$('#viewer-meta'), caption=$('#viewer-description');
+const topNavigation=matchMedia('(orientation:landscape) and (max-height:540px) and (min-width:511px)');
+topNavigation.addEventListener('change',arrangeViewer);
 function arrangeViewer(){
   if(compactViewer.matches){
     $('#viewer-kind').after(positionLabel);
@@ -533,6 +559,7 @@ function arrangeViewer(){
     rights.append(copyright);
     caption.after(rights);
     next.after(zoomButton,$('#viewer-page'));
+    if(topNavigation.matches)$('#viewer-page').after(positionLabel);
   }else{
     previous.after(positionLabel);
     next.before(zoomButton,$('#viewer-page'));
@@ -629,16 +656,17 @@ async function mountBrowseFilters(){
   };
   const showCount=()=>{
     const count=[place,year,sort].filter(Boolean).length;
-    summary.textContent='筛选与排序'+(count?' · '+count:'');
+    summary.textContent=(seriesId?'筛选':'筛选与排序')+(count?' · '+count:'');
   };
   showCount();
   row.addEventListener('change',showCount);
   let facets;try{facets=await fetchJSON('/api/library-facets?'+new URLSearchParams({kind:page==='panoramas'?'panorama':'photo',...(seriesId?{series:seriesId}:{})}));}catch{details.remove();return;}
   for(const [key,label,values,current]of [['sort','排序',[['','精选排序'],['latest','最新发布']],sort],['location','地点',[['','全部地点'],...facets.locations.map(v=>[v,v])],place],['year','年份',[['','全部年份'],...facets.years.map(v=>[v,v])],year]]){
-    if(key==='sort'&&seriesId)continue;
+    if(seriesId && (key==='sort' || (values.length<=2 && !current)))continue;
     const field=el('label','',label),select=el('select');select.name=key;for(const [v,t]of values){const option=el('option','',t);option.value=v;select.append(option);}select.value=current;field.append(select);row.append(field);
     select.onchange=()=>{if(key==='sort')sort=select.value;else if(key==='location')place=select.value;else year=select.value;updateURL();loadLists();};
   }
+  if(!row.childElementCount){details.remove();return;}
   row.append(clear);
 }
 window.addEventListener('pagehide',()=>{if(['works','panoramas','series'].includes(page))saveBrowseState(location.pathname+location.search,{photoPage:collections.photo.page,panoPage:collections.panorama.page,y:scrollY});});
