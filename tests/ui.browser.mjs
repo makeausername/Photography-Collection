@@ -126,7 +126,9 @@ test('前后台浏览器回归（临时库）',async t=>{
         await p.setViewportSize({width,height});
         await p.waitForFunction(w=>document.querySelector('#viewer-stage').clientWidth===w,width);
         await targets('.viewer-actions button:visible,.viewer-navigation button:visible,#viewer-page');
+        if(height>width) await targets('.viewer-rights summary,#viewer-previous,#viewer-next,#viewer-page');
         await p.tap('#share-work');
+        await p.waitForSelector('#share-content:visible');
         await p.waitForFunction(()=>document.querySelector('#share-card').naturalWidth===640);
         await targets('#copy-share-link,#save-poster,#system-share:visible,#close-share');
         await p.tap('#close-share');
@@ -142,6 +144,15 @@ test('前后台浏览器回归（临时库）',async t=>{
       await p.tap('#viewer-info');
       await p.waitForSelector('#viewer-info-panel',{state:'hidden'});
       await p.tap('#viewer-info');
+      await p.tap('.viewer-rights summary');
+      await p.waitForSelector('#viewer-protection');
+      await p.setViewportSize({width:320,height:568});
+      await p.goto(base+'/panoramas');
+      await p.waitForFunction(()=>document.querySelector('.pano-card')?.onclick);
+      await p.locator('.pano-card').first().tap();
+      await p.waitForSelector('[aria-label="全景选项"]');
+      await p.waitForSelector('.panorama-player[data-motion]');
+      await targets('.viewer-rights summary,#viewer-previous,#viewer-next,#viewer-page,.pano-controls button:visible');
       await p.tap('.viewer-rights summary');
       await p.waitForSelector('#viewer-protection');
     } finally { await p.close(); }

@@ -536,6 +536,9 @@ img[data-src]{visibility:hidden}
   #viewer-description { margin:10px 0 0; color:#d3d8d3; font-size:14px; line-height:1.85 }
   #viewer-description:empty,.viewer-dialog [hidden] { display:none!important }
   .viewer-rights summary { color:#b6beb8; cursor:pointer; min-height:44px; line-height:44px; font-size:13px; width:fit-content }
+  .viewer-bottom > div { position:relative }
+  .viewer-bottom > div:has(.viewer-rights:not([hidden])) h2 { padding-right:94px }
+  .viewer-rights summary { position:absolute; top:-8px; right:0 }
   .viewer-rights a,.viewer-bottom .credit a { display:inline-flex; min-height:44px; align-items:center }
   .viewer-dialog.is-photo:not(.immersive) .viewer-stage:not(.photo-zoomed) {
     flex:0 1 auto; aspect-ratio:var(--frame-ratio); width:100%; margin-top:auto; min-height:100px
@@ -543,7 +546,8 @@ img[data-src]{visibility:hidden}
   .viewer-dialog.is-photo:not(.immersive) .viewer-stage:not(.photo-zoomed)>img { position:absolute; inset:0 }
   .viewer-dialog.is-photo:not(.immersive) .viewer-bottom { margin-bottom:auto; max-height:min(38dvh,300px) }
   .viewer-dialog.is-photo:has(#viewer-info-panel[hidden]) .viewer-stage:not(.photo-zoomed) { margin-bottom:auto }
-  .viewer-dialog:not(.is-photo) .viewer-bottom { max-height:clamp(148px,23dvh,224px) }
+  .viewer-dialog:not(.is-photo) .viewer-bottom { max-height:clamp(164px,24dvh,240px) }
+  .viewer-dialog .viewer-bottom:has(.viewer-rights[open]) { max-height:38dvh }
   .viewer-stage .pano-controls.compact { gap:12px; right:max(12px,env(safe-area-inset-right)) }
   .viewer-stage .pano-controls.compact button { padding-inline:12px; font-size:14px; border-radius:22px }
   .viewer-stage .pano-controls.compact #pano-fullscreen { order:1 }
