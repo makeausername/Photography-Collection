@@ -420,6 +420,23 @@
 .collection-page .filters.more-right { --end:transparent }
 .collection-page .filters:has(:focus-visible) { mask-image:none }
 .browse-tools .browse-filters[open] { min-height:108px }
+.browse-tools .public-search { min-width:0 }
+.browse-tools .public-search button { min-width:44px; min-height:44px; white-space:nowrap }
+.browse-tools .public-search input::placeholder { color:var(--muted); opacity:1 }
+.browse-tools .public-search>div:focus-within { border-bottom-color:currentColor }
+.browse-tools :is(summary,input,select,button):focus-visible,
+.collection-page .filters .filter:focus-visible { outline:2px solid var(--ink); outline-offset:2px }
+.gallery-pagination p,.work-count,.pano-status { font-variant-numeric:tabular-nums }
+.portfolio-page .empty-state { line-height:1.75; text-wrap:balance; color:var(--muted) }
+.portfolio-page .empty-state + .load-more { grid-column:1/-1; justify-self:center; display:flex; margin:12px auto 0 }
+.portfolio-page :is(.pano-content>div,.series-directory a,.journal-row>div) { min-width:0 }
+.portfolio-page :is(.pano-content h3,.pano-content p,.series-story,.series-trip-meta,.journal-row h2,.journal-row h3,.journal-body,.about-intro,#bio,#contact-context,.share-work-title) { overflow-wrap:anywhere }
+.portfolio-page :is(.work-detail h1,.journal-article h1,.not-found h1) { overflow-wrap:anywhere; text-wrap:balance }
+.portfolio-page :is(.pano-status,.share-local,#share-status) { text-wrap:pretty }
+@media(max-width:700px) {
+  .browse-tools .public-search input { font-size:16px }
+  .panorama-foot { flex-wrap:wrap; gap:6px 18px }
+}
 
 
 /* Panorama tools stay within the fullscreen element, including iOS fallback. */

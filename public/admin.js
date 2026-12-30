@@ -48,7 +48,7 @@ async function init() {
     $('#login-screen').hidden = false;
     if (state.setupRequired) {
       $('#login-title').textContent = '创建管理员密码'; $('#login-button').textContent = '设置密码并进入';
-      $('#login-note').textContent = state.canSetup ? '这是第一次使用。设置一个至少 12 个字符的密码，之后只有你能管理作品。' : '请在服务器本机访问后台完成首次设置，或配置 ADMIN_PASSWORD 后重启。';
+      $('#login-note').textContent = state.canSetup ? '首次使用，请设置管理员密码，至少 12 个字符。' : '请在服务器本机访问后台完成首次设置，或配置 ADMIN_PASSWORD 后重启。';
       $('#login-password').minLength = 12; $('#login-password').autocomplete = 'new-password'; $('#login-button').disabled = !state.canSetup;
     }
   } catch (e) { message($('#login-message'), e.message); }
@@ -68,7 +68,7 @@ function categories(selector, firstLabel, firstValue = '') {
 const syncNotice=make('div','admin-alert');
 const retrySync=make('button','secondary','刷新图库');
 retrySync.type='button';syncNotice.hidden=true;
-syncNotice.append('已保留保存结果，完整图库暂未同步。 ',retrySync);
+syncNotice.append('修改已保存，作品库还没刷新。 ',retrySync);
 $('#dashboard').prepend(syncNotice);
 retrySync.onclick=async()=>{
   retrySync.disabled=true;
@@ -672,8 +672,8 @@ function fillWork(work,values){
     const mode=$('#work-form').elements.panoramaMode;
     mode.onchange=()=>{
       const tiles=mode.value==='tiles' || (mode.value==='auto' && work.width>=4096);
-      $('#panorama-mode-help').textContent=(mode.value==='auto'?'自动按尺寸选择。':'')+
-        (tiles?'先显示完整全景，再按视角加载高清切片。':'整图加载，无需生成切片。');
+      $('#panorama-mode-help').textContent=(mode.value==='auto'?'已根据图片尺寸选择加载方式。':'')+
+        (tiles?'先显示全景，再加载当前视野内的高清细节。':'一次加载整张全景图，无需切片。');
     };
     mode.onchange();
     $('#rebuild-tiles').onclick=()=>showTiles(work,'refresh');

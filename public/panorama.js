@@ -98,7 +98,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
   const spin=button('自动旋转',()=>instance.rotate());
   const gyro=button('陀螺仪',async()=>{
     try{gyro.setAttribute('aria-pressed',String(await instance.gyro()));}
-    catch{hint.textContent='请允许设备方向访问后重试';hint.hidden=false;}
+    catch{hint.textContent='请允许浏览器读取设备方向，再试一次';hint.hidden=false;}
   });
   const quality=node('select','pano-quality');
   quality.setAttribute('aria-label','画质');
@@ -236,7 +236,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
       hint.hidden=true;
       status.classList.add('detail-warning');
       status.hidden=false;
-      status.replaceChildren(node('span','','部分高清细节未加载'),button('重试',retryTiles),
+      status.replaceChildren(node('span','','部分高清细节加载失败'),button('重试',retryTiles),
         button('关闭',()=>{
           dismissed=true;
           stream.dismiss();
@@ -252,7 +252,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
     actions.forEach(b=>b.disabled=true);
     controls.hidden=false;
     status.hidden=false;
-    const progress=node('span','',simple?'正在切换至普通模式…':'正在加载全景…');
+    const progress=node('span','',simple?'正在切换到普通模式…':'正在加载全景…');
     status.replaceChildren(progress);
     canvas.tabIndex=0;
     request=new AbortController();
@@ -279,7 +279,7 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
       actions.forEach(b=>b.disabled=true);
       controls.hidden=status.hidden=false;
       status.classList.remove('detail-warning');
-      status.replaceChildren(node('span','',denied?'作品已变更或不可用':simple?'交互全景不可用，已保留平面预览':'全景未能完整加载'),
+      status.replaceChildren(node('span','',denied?'作品已变更或不可用':simple?'暂时只能查看全景预览图':'全景加载不完整'),
         button('重新加载',()=>load(false,true)));
       if(!simple && !denied)status.append(button('普通模式',()=>load(true)));
     }
@@ -346,11 +346,11 @@ export function mountPanorama(stage, work, poster, initialConfig, onReady, bases
         multi=true;
         clearTimeout(timer);
         timer=setTimeout(failed,9000);
-        progress.textContent='正在准备六面全景…';
+        progress.textContent='正在加载全景…';
         const preloaded=await bases.get(work.id,config.baseRevision,request.signal);
         if(ticket!==generation)return;
         stream=tileStream({preloaded,signal:request.signal,onBaseError:failed,
-          onProgress(count){if(ticket===generation)progress.textContent='全景基础画面 · '+count+' / 6';},
+          onProgress(count){if(ticket===generation)progress.textContent='正在加载全景 · '+count+' / 6';},
           onDetailError:warning,onRecovered:recovered,redraw:()=>instance?.setUpdate(false)});
         stream.pause(paused);
       }

@@ -483,7 +483,7 @@ test('中文后台上传、访问控制、持久化及删除', async t => {
     assert.ok(!(await request('/sitemap.xml').then(r=>r.text())).includes('/work/'+ids[0]));assert.ok(!(await request('/api/site').then(r=>r.json())).photos.some(w=>w.id===ids[0]));
     await request('/api/series/'+series.id,'PUT',{title:'沿途',status:'draft'});assert.equal((await request('/series/'+series.id)).status,404);assert.equal((await request('/api/library?series='+series.id)).status,404);
     assert.match(await request('/robots.txt').then(r=>r.text()),/Sitemap:/);
-    const missing=await request('/missing-page');assert.equal(missing.status,404);assert.match(await missing.text(),/这一页不在这里了/);
+    const missing=await request('/missing-page');assert.equal(missing.status,404);assert.match(await missing.text(),/找不到这个页面/);
     for(const work of added)await request('/api/works/'+work.id,'DELETE');
     await request('/api/works/batch','PATCH',{ids:[pano.id],changes:{seriesId:''}});
     await request('/api/settings','PUT',settings);

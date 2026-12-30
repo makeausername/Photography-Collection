@@ -72,7 +72,7 @@ export function mountHero(slides, settings, openWork) {
       if (slides.length > 1 && visible && !document.hidden) preloadTimer = setTimeout(() => load((index+1)%slides.length).catch(() => {}), 1200);
     } catch {
       if (request !== ticket) return;
-      loading = false; paused = true; status.textContent = '这张照片暂时无法加载，请再次切换。'; schedule();
+      loading = false; paused = true; status.textContent = '这张照片加载失败，请再试一次。'; schedule();
     }
   }
   toggle.hidden = slides.length < 2;

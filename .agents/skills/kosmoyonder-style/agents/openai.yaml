@@ -1,0 +1,4 @@
+interface:
+  display_name: "KosmoYonder 摄影作品集"
+  short_description: "润色摄影网站的中文文案与界面细节，保留作品、交互和原有设计"
+  default_prompt: "用 $kosmoyonder-style 检查摄影作品集的文字和交互细节。"
