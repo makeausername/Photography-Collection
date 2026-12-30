@@ -65,7 +65,7 @@ test('没有联系方式时不引向空白咨询页，保留合法授权渠道�
   const db={works:[work,{...work,id:'b'},{...work,id:'c',status:'draft'}],settings:{}};
   const render=settings=>renderPublicPage('work',settings,work,null,{origin:'https://example.com',db});
   assert.doesNotMatch(render({}),/about\?work=/);
-  assert.match(render({}),/暂未开放图片使用咨询/);
+  assert.match(render({}),/照片仅供欣赏，使用须经授权/);
   assert.doesNotMatch(render({}),/work\/c"/);
   assert.match(render({wechat:'摄影'}),/about\?work=a/);
   work.vcgLicenseUrl='https://example.com/image';

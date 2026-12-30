@@ -120,7 +120,7 @@ function renderCollection(kind, data, append = false, restore = false) {
   pagination.hidden = !total;
   button.hidden = list.page >= list.pages;
   if (firstPage === 1) {
-    progress.textContent = '已显示 '+list.count+' / '+total+' 幅'+(list.count === total ? ' · 已全部显示' : '');
+    progress.textContent = list.count === total ? '共 '+total+' 幅' : list.count+' / '+total+' 幅';
   } else {
     const offset = (firstPage-1)*limit;
     progress.textContent = list.count ? '第 '+(offset+1)+'–'+(offset+list.count)+' 幅 / 共 '+total+' 幅' : '共 '+total+' 幅';
@@ -335,8 +335,7 @@ function open(work, info = null, scope = page === 'home' ? 'featured' : 'library
     if(acceptsEnquiries(portfolio.settings)){
       const contact = el('a', '', '咨询图片使用'); contact.href = '/about?work=' + encodeURIComponent(work.id) + '#contacts'; contact.dataset.workId=work.id;notice.append(contact);
     }else if(!work.vcgLicenseUrl&&!work.tuchongLicenseUrl){
-      if(notice.textContent==='照片仅供浏览，使用请先联系授权。')notice.textContent='照片仅供浏览。';
-      notice.append(el('span','',' 暂未开放图片使用咨询。'));
+      if(notice.textContent==='照片仅供浏览，使用请先联系授权。')notice.textContent='照片仅供欣赏，使用须经授权。';
     }
     for(const [key,label]of [['vcgLicenseUrl','视觉中国授权 ↗'],['tuchongLicenseUrl','图虫授权 ↗']])if(work[key]){const a=el('a','',label);a.href=work[key];a.target='_blank';a.rel='noopener noreferrer';a.dataset.license='';a.dataset.workId=work.id;notice.append(a);}
   }
