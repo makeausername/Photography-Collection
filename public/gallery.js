@@ -1,4 +1,4 @@
-import { acceptsEnquiries } from './contact.js';
+import { acceptsEnquiries, bindContacts } from './contact.js';
 import { emptyCollection, seriesCount } from './collection-copy.js';
 import { readMedia, baseCache } from './panorama-stream.js';
 import { mountPanorama,preloadScenes,clearScenes } from './panorama.js';
@@ -19,6 +19,7 @@ document.addEventListener('dragstart',event=>{
   if(document.body.classList.contains('protect-images') && event.target.closest(artwork+', .photo-card'))event.preventDefault();
 },true);
 const page = document.body.dataset.page || 'home';
+bindContacts(toast);
 let seriesId = document.body.dataset.seriesId || '';
 // Hold only offscreen images. A scroll or a restored URL takes priority over the cover.
 const cover=$('#hero-image img');
