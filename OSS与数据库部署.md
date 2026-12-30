@@ -38,7 +38,31 @@ OSS_URL_TTL=300
 
 默认服务器也通过 `OSS_PUBLIC_BASE_URL` 请求 OSS，使用官方 SDK V4 签名。如果服务器与 Bucket 在阿里云同地域，可设置 `OSS_ENDPOINT=https://oss-cn-hangzhou-internal.aliyuncs.com` 使用内网；访客签名链接始终使用公开自定义域名，不会跳到内网。
 
-`OSS_STS_TOKEN` 为可选临时凭证；当前不会自动刷新，使用时需在凭证过期前更新环境变量并重启。长期部署可使用上述专用 RAM 身份，定期轮换密钥。
+`OSS_STS_TOKEN` 用于显式传入临时凭证。这种静态配置需要在凭证过期前更新并重启。
+
+### ECS 实例 RAM 角色
+
+在阿里云 ECS 上可把上述对象策略授予专用实例角色，将该角色绑定到服务器。容器须能访问实例元数据服务的 IMDSv2 接口。使用实例角色时，删除静态 AccessKey 和 `OSS_STS_TOKEN` 设置，选择以下配置。将示例值替换为自己的资源，内网地址须与 Bucket 和 ECS 同地域。
+
+```yaml
+services:
+  portfolio:
+    environment:
+      STORAGE_PROVIDER: oss
+      OSS_ECS_ROLE: ExamplePortfolioRole
+      OSS_REGION: oss-cn-hangzhou
+      OSS_BUCKET: example-photos
+      OSS_ENDPOINT: https://oss-cn-hangzhou-internal.aliyuncs.com
+      OSS_PUBLIC_BASE_URL: https://img.example.com
+      OSS_PREFIX: portfolio
+      OSS_URL_TTL: "300"
+```
+
+一键部署使用 `.deployment/compose.override.yaml`，并要求**应用镜像已经包含实例角色支持**。普通 Compose 部署也要将角色名传入容器。应用只在内存中缓存临时凭证，按需刷新内网读写和公网签名客户端。角色不可用时 OSS 操作会报错，不会自动回退到本地。
+
+若旧镜像通过只读挂载替换了 `/app/lib/storage.mjs`，升级至包含此功能的新镜像时，应移除该文件挂载并保留环境设置，避免旧文件遮蔽新版本。更新后在后台测试存储连接，重新加载作品和全景，验证签名图片能跨域读取。
+
+OSS 自定义域名证书与主站 Caddy 证书独立维护。使用手动上传的证书时，在过期前重新签发、上传并在 Bucket 域名管理中更新绑定。仅更新主站证书不会更新图片域名。
 
 ## 3. 图片访问与保护
 
