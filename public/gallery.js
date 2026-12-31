@@ -429,11 +429,17 @@ function clearPosters(){
   posters.clear();
 }
 function warmPosters(){
-  if(!viewer.open || viewerRequest || currentWork.kind!=='panorama' || navigator.connection?.saveData)return;
-  if(neighbors.preload?.length && !navigator.connection?.effectiveType?.includes('2g')){
+  if(!viewer.open || viewerRequest || currentWork.kind!=='panorama' || document.hidden ||
+    navigator.connection?.saveData || navigator.connection?.effectiveType?.includes('2g'))return;
+  if(neighbors.preload?.length){
     clearTimeout(warmTimer);
     const items=neighbors.preload;
-    warmTimer=setTimeout(()=>player?.sphere?preloadScenes(neighbors.scenes||[]):bases.warm(items),350);
+    const current=currentWork;
+    warmTimer=setTimeout(()=>{
+      if(!viewer.open || viewerRequest || currentWork!==current || document.hidden) return;
+      if(player?.sphere) preloadScenes(neighbors.scenes||[]);
+      else bases.warm(items);
+    },350);
   }
   for(const id of [neighbors.next,neighbors.previous]){
     if(!id || posters.has(id) || cardSource(id)?.naturalWidth)continue;

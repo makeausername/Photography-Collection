@@ -83,6 +83,52 @@ function ranking(parent,data,limit){
   }
   parent.append(table);
 }
+function trafficSummary(data) {
+  const section=el('section','monitor-box traffic-summary');
+  const {totals:t,types,top,daily}=data;
+  section.append(heading('图片流量'));
+  if(!daily.length){
+    section.append(el('p','stats-empty','这段时间还没有图片请求。流量从功能启用后开始记录。'));
+    return section;
+  }
+  const metrics=el('dl','traffic-metrics');
+  const price=t.remote/1024**3*.5;
+  const fee=!price?'¥0.00':price<.01?'不足 ¥0.01':'¥'+price.toFixed(2);
+  for(const [label,value] of [
+    ['服务器发送',formatBytes(t.host)],['OSS 估算',formatBytes(t.remote)],
+    ['预计外网费',fee],['缓存复用',t.validated.toLocaleString()+' 次']
+  ]){
+    const item=el('div','');
+    item.append(el('dt','',label),el('dd','',value));metrics.append(item);
+  }
+  const counts=el('div','traffic-counts');
+  for(const [label,n] of [['成功请求',t.requests],['OSS 跳转',t.redirects],['站外拦截',t.external],['频率限制',t.limited]]){
+    counts.append(el('span','',label+' '+n.toLocaleString()+' 次'));
+  }
+  section.append(metrics,counts);
+  const table=(name,rows,expanded=false)=>{
+    if(!rows.length)return;
+    const details=el('details','traffic-table'),body=el('table','');
+    details.open=expanded;
+    details.append(el('summary','',name));
+    const header=el('tr','');
+    for(const label of ['项目','服务器','OSS 估算'])header.append(el('th','',label));
+    body.append(header);
+    for(const [label,item] of rows){
+      const row=el('tr','');
+      row.append(el('th','',label),el('td','',formatBytes(item.host)),el('td','',formatBytes(item.remote)));
+      body.append(row);
+    }
+    details.append(body);section.append(details);
+  };
+  const names={photo:'照片与封面',preview:'小图与预览',panorama:'全景切片与底图',share:'分享图片'};
+  table('按图片类型',Object.entries(names).filter(([k])=>types[k]).map(([k,label])=>[label,types[k]]),true);
+  table('流量最高的作品',top.map(item=>[item.title,item]));
+  table('每日明细',daily.map(item=>[item.day,item]));
+  section.append(el('p','field-help','仅统计本站公开图片接口，含管理员访问。缓存复用只计服务器确认未变的请求。OSS 按跳转文件大小和 ¥0.50/GB 估算，未扣除浏览器缓存，未计直接访问签名链接的流量和请求费。实际费用以阿里云账单为准。'));
+  return section;
+}
+
 function mountChart(panel,compact){
   const title=heading(compact?'访问趋势':'作品访问趋势',compact?'详细统计':null,()=>show('insights'));
   const filters=el('div','period-options'),stats=el('div','metric-options'),plot=el('div','trend-plot');
@@ -108,6 +154,7 @@ function mountChart(panel,compact){
     period=days;
     for(const b of filters.children)b.setAttribute('aria-pressed',String(+b.dataset.days===period));
     stats.replaceChildren();rank.replaceChildren();note.textContent='';
+    panel.querySelector('.traffic-summary')?.remove();
     plot.replaceChildren(el('p','stats-empty','正在读取访问记录…'));
     try{
       const result=await ctx.api('/api/admin/insights?days='+period);
@@ -115,6 +162,7 @@ function mountChart(panel,compact){
       data=result;
       if(!data.daily && period!==30){plot.replaceChildren(el('p','stats-empty','当前服务仅提供 30 天统计，请重启新版服务。'));return;}
       draw();
+      if(!compact && data.traffic) top.before(trafficSummary(data.traffic));
     }catch{
       if(seq===request)plot.replaceChildren(button('读取失败，重试','secondary',()=>load()));
     }

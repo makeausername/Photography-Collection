@@ -1525,6 +1525,12 @@ test('前后台浏览器回归（临时库）',async t=>{
         await p.click('#login-button');
         await p.waitForSelector('#dashboard');
         if (width<1000) await checkHitArea(p,'.admin-header a:last-child');
+        await panel(p,'insights');
+        await p.waitForSelector('.traffic-summary .traffic-metrics');
+        assert.equal(await p.locator('.traffic-counts span').count(),4);
+        await p.getByText('每日明细',{exact:true}).click();
+        await p.waitForSelector('.traffic-summary details:last-of-type td');
+        assert.ok(await p.locator('.traffic-summary').evaluate(el=>el.scrollWidth<=el.clientWidth));
         await panel(p,'settings');
         assert.equal(await p.inputValue('[name=watermark]'),'blind');
         await p.getByText('检测隐形水印',{exact:true}).click();
