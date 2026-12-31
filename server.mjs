@@ -11,6 +11,7 @@ import { offsiteBackup } from './lib/offsite-backup.mjs';
 import { mountJournal, journalEntries } from './lib/journal.mjs';
 import { panoramaConfig, panoramaTiles, warmPanoramas, viewAngles } from './lib/panorama-tiles.mjs';
 import { insights } from './lib/insights.mjs';
+import { mediaPolicy } from './lib/media-policy.mjs';
 import { resolveHeroSlides, parseHeroSlides, parseHeroPlayback } from './lib/hero.mjs';
 import { libraryPage, seriesMembers, queryWorks, featured, publicWork, publicSeries, siteData, workYear } from './lib/library.mjs';
 import { exportBackup, storageInfo } from './lib/backup.mjs';
@@ -43,6 +44,7 @@ mkdirSync(uploads, { recursive: true });
 const repository = openPortfolio(dataDir);
 const storage = await createStorage(dataDir, repository);
 const stats = insights(dataDir);
+const media = mediaPolicy(stats, isAdmin);
 const displayImage = displayImages(uploads, path.join(dataDir, 'display-cache'), storage);
 const tileImage=panoramaTiles(path.join(dataDir,'panorama-cache'),displayImage,storage);
 const authPath = path.join(dataDir, 'admin.json');
@@ -136,7 +138,9 @@ app.post('/api/events',(req,res)=>{
 app.get('/api/admin/insights',admin,(req,res)=>{
   const period=req.query.days ?? '30';
   if(!['7','30','90'].includes(period))return res.status(400).json({error:'请选择 7、30 或 90 天'});
-  res.set('Cache-Control','private, no-store').json(stats.report(db.works,Date.now(),Number(period)));
+  const report = stats.report(db.works,Date.now(),Number(period));
+  report.traffic = stats.traffic(report.since,report.until,db.works);
+  res.set('Cache-Control','private, no-store').json(report);
 });
 app.get('/api/library-facets',(req,res)=>{
   if(req.query.series&&!publicSeries(db).some(s=>s.id===req.query.series))return res.sendStatus(404);
@@ -416,7 +420,7 @@ app.post('/api/profile-photo', admin, upload.single('photo'), async (req, res, n
     res.json({ok:true,profile:{profilePhoto:true,profilePhotoKey:key}});
   } catch (error) { next(error); }
 });
-app.get('/profile.webp', async (req,res) => {
+app.get('/profile.webp', media, async (req,res) => {
   if (!db.settings.profilePhoto) return res.sendStatus(404);
   res.set('Cache-Control','private, no-store');
   try {await deliverImage(res,await storage.read(db.settings.profilePhotoKey || 'profile.webp'),'webp');}
@@ -630,7 +634,7 @@ function viewerConfig(work){
 // Admin preview uses the same protected derivatives. Never grant draft access
 // to the public route, even for a browser with an admin cookie.
 const hdRoutes=['/panorama/:id/hd/:rev/base.webp','/panorama/:id/hd/:rev/:l/:x/:y.webp'];
-app.get(hdRoutes,serveHD(false));
+app.get(hdRoutes,media,serveHD(false));
 app.get(hdRoutes.map(route=>'/api/admin'+route),admin,serveHD(true));
 function serveHD(preview){return async(req,res)=>{
   res.set('Cache-Control','private, no-store');
@@ -647,10 +651,11 @@ function serveHD(preview){return async(req,res)=>{
     const buffer=l===undefined?await hd.base(w,settings):await hd.tile(w,settings,+l,+x,+y);
     if(!resolve())return res.sendStatus(404);
     if(!buffer)return res.sendStatus(503);
+    if (!preview && storage.provider==='oss') res.set('Cache-Control','private, no-cache, must-revalidate');
     res.type('webp').send(buffer);
   }catch{res.sendStatus(503);}
 };}
-app.get('/panorama/:id/base',async(req,res)=>{
+app.get('/panorama/:id/base',media,async(req,res)=>{
   res.set('Cache-Control','private, no-store');
   const lookup=()=>publicById(db,req.params.id,'panorama');
   const work=lookup();
@@ -666,6 +671,7 @@ app.get('/panorama/:id/base',async(req,res)=>{
     const latest=lookup();
     if(!latest||panoramaRevision(latest)!==revision)return res.sendStatus(404);
     if(faces.some(face=>!face))return res.sendStatus(503);
+    if (storage.provider==='oss') res.set('Cache-Control','private, no-cache, must-revalidate');
     res.type('application/octet-stream').send(Buffer.concat(faces));
   }catch{if(needed())res.sendStatus(503);}
 });
@@ -676,7 +682,7 @@ app.get('/api/panorama/:id',(req,res)=>{
  // Existing portfolios may predate tiling. Complete their unseen base faces too.
  precompute(work);
 });
-app.get('/panorama/:id/:level/:face/:x/:tile',async(req,res)=>{
+app.get('/panorama/:id/:level/:face/:x/:tile',media,async(req,res)=>{
  res.set('Cache-Control','private, no-store');
  const work=publicById(db,req.params.id,'panorama');
  if(!work||!/^\d+\.webp$/.test(req.params.tile))return res.sendStatus(404);
@@ -693,7 +699,7 @@ app.get('/panorama/:id/:level/:face/:x/:tile',async(req,res)=>{
    if(!res.destroyed)res.sendStatus(error.message==='INVALID_TILE'?404:503);
  }
 });
-app.get('/media/:id/:variant', async (req, res) => {
+app.get('/media/:id/:variant', media, async (req, res) => {
   res.set('Cache-Control', 'private, no-store');
   const work = publicById(db,req.params.id);
   if (!work || !['image.jpg', 'preview.jpg', 'image.webp'].includes(req.params.variant)) return res.sendStatus(404);
@@ -762,8 +768,8 @@ async function pageShareAsset(req,res){
   }catch{res.status(503).send('分享封面暂时无法显示，请稍后重试');}
   finally{pageShareJobs--;}
 }
-app.get('/share/site/:asset',pageShareAsset);
-app.get('/share/series/:id/:asset',pageShareAsset);
+app.get('/share/site/:asset',media,pageShareAsset);
+app.get('/share/series/:id/:asset',media,pageShareAsset);
 app.get('/api/share/:id', (req,res) => {
   const work = publicById(db,req.params.id);
   if (!work) return res.sendStatus(404);
@@ -776,7 +782,7 @@ app.get('/work/:id', (req,res) => {
   res.type('html').send(renderPublicPage('work', db.settings, work, shareInfo(work,db.settings,publicOrigin(req)), { origin: publicOrigin(req), db }));
 });
 let shareJobs = 0;
-app.get('/work/:id/:asset', async (req,res) => {
+app.get('/work/:id/:asset', media, async (req,res) => {
   res.set('Cache-Control','private, no-store');
   const work = publicById(db,req.params.id);
   if (!work || !['card.jpg','cover.jpg','poster.jpg','qr.svg'].includes(req.params.asset)) return res.sendStatus(404);

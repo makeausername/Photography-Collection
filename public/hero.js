@@ -55,8 +55,17 @@ export function mountHero(slides, settings, openWork) {
   }
   function schedule() {
     clearTimeout(timer);
+    clearTimeout(preloadTimer);
     label();
-    if (slides.length > 1 && !loading && !paused && (!hovered || allowHoverPlayback) && visible && !document.hidden && !document.querySelector('dialog[open]')) timer = setTimeout(() => go(index+1), interval);
+    if (slides.length < 2 || loading || paused || (hovered && !allowHoverPlayback) ||
+        !visible || document.hidden || document.querySelector('dialog[open]')) return;
+    timer = setTimeout(() => go(index+1), interval);
+    const link=navigator.connection;
+    if (link?.saveData || link?.effectiveType?.includes('2g')) return;
+    const next=(index+1)%slides.length;
+    if (!images.has(next)) preloadTimer=setTimeout(()=>{
+      if (visible && !document.hidden && !paused && !document.querySelector('dialog[open]')) load(next).catch(()=>{});
+    }, Math.min(2200,interval*.35));
   }
   async function go(next, manual = false) {
     if (manual) paused = true;
@@ -74,8 +83,6 @@ export function mountHero(slides, settings, openWork) {
       if (previous !== img) previous?.classList.remove('is-active');
       loading = false; index = number; status.textContent = manual ? `第 ${index+1} 张：${slides[index].work.title}` : '';
       schedule();
-      // Preload one neighbour after display, rather than requesting every full-size image at once.
-      if (slides.length > 1 && visible && !document.hidden) preloadTimer = setTimeout(() => load((index+1)%slides.length).catch(() => {}), 1200);
     } catch {
       if (request !== ticket) return;
       loading = false; paused = true; status.textContent = '这张照片加载失败，请再试一次。'; schedule();
